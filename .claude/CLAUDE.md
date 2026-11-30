@@ -56,11 +56,15 @@ The `.env` is managed in 1Password (not `.env.example`).
   (`awslogs-region: ${AWS_REGION}`, `awslogs-group: supabase`, `tag`).
 - `db` publishes `127.0.0.1:${POSTGRES_PORT}:5432` (supavisor disabled).
   Kong stays on all interfaces so the load balancer can reach it.
-- `kong`: image `kong/kong:3.9.3`; `depends_on: studio` commented out;
+- `kong`: image `kong/kong:3.9.5`; `depends_on: studio` commented out;
   `KONG_ROUTER_FLAVOR: expressions`; `KONG_DNS_VALID_TTL` and
   `KONG_DNS_STALE_TTL` both `5` (the stale TTL is the PR #4 fix; upstream
   only set the valid TTL). Network alias `api-gw` so upstream's
-  `http://api-gw:8000` URLs still resolve.
+  `http://api-gw:8000` URLs still resolve. Upstream bumped Kong to 3.9.5
+  only in `docker-compose.kong.yml` (HTTP/2 CVEs). This fork does not run
+  that override, so the tag is set on the `kong` service in this file.
+  Do not put `dns_opt` / `dns_search` on Kong; that workaround is for the
+  commented-out Envoy service.
 - Postgres image is **17** (`supabase/postgres:17.6.1.136`). Do not
   `docker compose up` that image onto the existing PG 15 data directory.
   Run `sudo bash utils/upgrade-pg17.sh` first. See the header of
@@ -79,14 +83,28 @@ The `.env` is managed in 1Password (not `.env.example`).
 - `realtime`: `RLIMIT_NOFILE: ""` — workaround for an EC2 crash. Upstream
   now sets `RLIMIT_NOFILE: "10000"`; do not take that value.
   `DB_ENC_KEY` is `${REALTIME_DB_ENC_KEY}` with no demo fallback.
-  Do not set `REGION`. Self-hosted 0.8.4 (realtime `v2.148.3`) fixed the
-  missed Postgres Changes bug (realtime#2289 / realtime#2290), so the
-  temporary `REGION: us-east-1` workaround is gone.
+  Do not set `REGION`. Realtime `v2.148.3` fixed the missed Postgres
+  Changes bug (realtime#2289 / realtime#2290). 0.8.5 is `v2.177.1`;
+  still do not put `REGION` back.
   Take upstream's single-node hardening: `GEN_RPC_SOCKET_IP: 127.0.0.1`,
   `CLUSTER_STRATEGIES: ""`, unset `RELEASE_COOKIE` (entrypoint mints one),
   and the mounted `volumes/realtime/docker-entrypoint.sh`. Do not set
   `DNS_NODES`; discovery is disabled by the empty strategy list.
-- `meta` connects as `postgres`, not `supabase_admin` (upstream 0.6.0).
+  Realtime `v2.174.6` and later migrate the database on startup. Those
+  migrations are one-way: rolling back to `v2.148.3` breaks Postgres
+  Changes until the old index is recreated (SQL in the 0.8.5 changelog).
+- `auth` keeps upstream's idle pool (`GOTRUE_DB_MAX_POOL_SIZE` and
+  `GOTRUE_DB_MAX_IDLE_POOL_SIZE`, both `10`). Without the idle size, Auth
+  opens a database connection per query.
+- `rest` does not set `PGRST_DB_USE_LEGACY_GUCS`. PostgREST removed that
+  option in v12 and ignores it. Do not put it back.
+- `storage` keeps the S3 backend and upstream's
+  `UPLOAD_SIGNED_URL_EXPIRATION_TIME: 7200`. Do not restore `POSTGREST_URL`
+  or `GLOBAL_S3_PROTOCOL`; current Storage does not read them.
+- `imgproxy` is `ghcr.io/imgproxy/imgproxy` (not `darthsim/imgproxy`), with
+  upstream's etag, quality, and source-limit settings.
+- `meta` connects as `postgres`, not `supabase_admin` (upstream 0.6.0),
+  and has `init: true` so the healthcheck does not leave zombie processes.
 
 **`docker/volumes/api/kong.yml`:** added `admin` route (`/admin`, `/backend`,
 `/livewire`, `/vendor/livewire` → `http://admin:8080`); studio "dashboard"
