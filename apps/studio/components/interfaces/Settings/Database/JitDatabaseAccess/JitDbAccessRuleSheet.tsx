@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useParams } from 'common'
 import { parseAsBoolean, parseAsString, useQueryState } from 'nuqs'
 import { useEffect, useMemo } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
 import {
   Button,
@@ -22,7 +22,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from 'ui'
-import { Admonition } from 'ui-patterns'
+import { Admonition } from 'ui-patterns/Admonition'
 import { FormItemLayout } from 'ui-patterns/form/FormItemLayout/FormItemLayout'
 import { z } from 'zod'
 
@@ -47,6 +47,7 @@ import { useDatabaseRolesQuery } from '@/data/database-roles/database-roles-quer
 import { useJitDbAccessGrantMutation } from '@/data/jit-db-access/jit-db-access-grant-mutation'
 import { useJitDbAccessMembersQuery } from '@/data/jit-db-access/jit-db-access-members-query'
 import { useProjectMembersQuery } from '@/data/projects/project-members-query'
+import { FGA_PERMISSIONS, useAsyncCheckPermissionsV2 } from '@/hooks/misc/useCheckPermissionsV2'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
 import { useConfirmOnClose } from '@/hooks/ui/useConfirmOnClose'
 import { DOCS_URL } from '@/lib/constants'
@@ -54,6 +55,7 @@ import { DOCS_URL } from '@/lib/constants'
 const grantSchema = z.object({
   roleId: z.string(),
   enabled: z.boolean(),
+  branchesOnly: z.boolean(),
   expiryMode: z.custom<JitExpiryMode>(),
   hasExpiry: z.boolean(),
   expiry: z.string(),
@@ -128,6 +130,12 @@ export function JitDbAccessRuleSheet({
   const [isNewRule, setIsNewRule] = useQueryState('jit_new', parseAsBoolean.withDefault(false))
   const [ruleIdToEdit, setRuleIdToEdit] = useQueryState('jit_edit', parseAsString)
 
+  // [Joshen] API uses DATABASE_JIT_WRITE atm to check against read access as well
+  // Opting to stay consistent, unless API changes to use DATABASE_JIT_READ
+  const { can: canUpdateJitDbAccess } = useAsyncCheckPermissionsV2(
+    FGA_PERMISSIONS.PROJECT.DATABASE_JIT_WRITE
+  )
+
   const { data: databaseRoles, isSuccess: isSuccessDatabaseRoles } = useDatabaseRolesQuery({
     projectRef,
     connectionString: project?.connectionString,
@@ -135,9 +143,10 @@ export function JitDbAccessRuleSheet({
   const roleOptions = useMemo(() => getAssignableJitRoleOptions(databaseRoles), [databaseRoles])
   const roleIds = useMemo(() => roleOptions.map((role) => role.id), [roleOptions])
 
-  const { data: jitMembers, isSuccess: isSuccessJitMembers } = useJitDbAccessMembersQuery({
-    projectRef,
-  })
+  const { data: jitMembers, isSuccess: isSuccessJitMembers } = useJitDbAccessMembersQuery(
+    { projectRef },
+    { enabled: canUpdateJitDbAccess }
+  )
   const { data: projectMembers, isSuccess: isSuccessProjectMembers } = useProjectMembersQuery({
     projectRef,
   })
@@ -160,7 +169,7 @@ export function JitDbAccessRuleSheet({
     defaultValues,
     resolver: zodResolver(FormSchema),
   })
-  const grants = form.watch('grants')
+  const grants = useWatch({ control: form.control, name: 'grants' })
 
   const onCloseSheet = () => {
     setIsNewRule(false)
@@ -305,7 +314,7 @@ export function JitDbAccessRuleSheet({
                       {grants.length === 0 ? (
                         <Admonition
                           type="note"
-                          title="No assignable roles found"
+                          description="No assignable roles found."
                           className="bg-background"
                         />
                       ) : (
@@ -331,11 +340,11 @@ export function JitDbAccessRuleSheet({
           </Form>
 
           <SheetFooter className="mt-auto w-full border-t py-4">
-            <Button type="default" onClick={confirmOnClose} disabled={isSubmitting}>
+            <Button onClick={confirmOnClose} disabled={isSubmitting}>
               Cancel
             </Button>
             <Button
-              type="primary"
+              variant="primary"
               onClick={form.handleSubmit(handleSaveRule)}
               loading={isSubmitting}
             >

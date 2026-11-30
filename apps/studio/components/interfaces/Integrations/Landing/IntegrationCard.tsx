@@ -1,5 +1,4 @@
-import { BadgeCheck } from 'lucide-react'
-import Image from 'next/image'
+import { BadgeCheckIcon } from 'lucide-react'
 import Link from 'next/link'
 import { Badge, Card, CardContent, cn } from 'ui'
 import { ShimmeringLoader } from 'ui-patterns/ShimmeringLoader'
@@ -22,7 +21,7 @@ export const IntegrationLoadingCard = () => {
   return (
     <div className={cn(INTEGRATION_CARD_STYLE, 'pl-5 pr-6 py-3 gap-3 inline-flex h-[110px]')}>
       <div className="w-10 h-10 relative">
-        <ShimmeringLoader className="w-full h-full bg-white border rounded-md" />
+        <ShimmeringLoader className="w-full h-full bg-foreground-light border rounded-md" />
       </div>
       <div className="grow basis-0 w-full flex flex-col justify-between items-start gap-y-2">
         <div className="w-full flex-col justify-start items-start gap-y-1 flex">
@@ -55,12 +54,11 @@ export const IntegrationCard = ({
           {/* Full-width image/icon at the top */}
           <div className="w-full h-24 bg-surface-400 rounded-t-md flex items-center justify-center overflow-hidden relative">
             {image ? (
-              <Image
-                fill
+              <img
                 src={image}
-                alt={`${name} integration`}
-                className="w-full h-full object-cover invert dark:invert-0"
-                objectFit="cover"
+                alt=""
+                aria-hidden="true"
+                className="absolute inset-0 w-full h-full object-cover"
               />
             ) : (
               <div className="w-12 h-12 text-foreground relative">
@@ -71,7 +69,7 @@ export const IntegrationCard = ({
           <CardContent className="p-6 px-4">
             <div className="flex-col justify-start items-center text-center gap-y-0.5 flex">
               <h3>{name}</h3>
-              <p className="text-foreground-light text-sm">{description}</p>
+              <p className="text-foreground-light text-sm line-clamp-3">{description}</p>
               <div className="flex items-center gap-x-1 mt-4">
                 {status && <Badge variant="warning">{status}</Badge>}
                 {shouldShowOfficialBadge && <Badge>Official</Badge>}
@@ -93,8 +91,8 @@ export const IntegrationCard = ({
             </div>
             {isInstalled && (
               <div className="flex items-center gap-x-1">
-                <BadgeCheck size={14} className="text-brand-link" />
-                <span className="text-brand-link text-xs">Installed</span>
+                <BadgeCheckIcon size={14} className="text-primary" />
+                <span className="text-primary text-xs">Installed</span>
               </div>
             )}
           </div>

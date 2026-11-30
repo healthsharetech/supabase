@@ -2,15 +2,16 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { Elements } from '@stripe/react-stripe-js'
 import type { PaymentIntentResult, PaymentMethod, StripeElementsOptions } from '@stripe/stripe-js'
 import { loadStripe } from '@stripe/stripe-js'
+import { useQueryClient } from '@tanstack/react-query'
 import { useDebounce } from '@uidotdev/usehooks'
 import { LOCAL_STORAGE_KEYS } from 'common'
 import { groupBy } from 'lodash'
-import { HelpCircle } from 'lucide-react'
+import { HelpCircleIcon } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { useRouter } from 'next/router'
 import { parseAsBoolean, parseAsString, useQueryStates } from 'nuqs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { SubmitHandler, useForm } from 'react-hook-form'
+import { SubmitHandler, useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
 import {
   Button,
@@ -25,6 +26,7 @@ import {
   SelectValue,
   Switch,
 } from 'ui'
+import { CollapsibleCardSection } from 'ui-patterns/CollapsibleCardSection'
 import { FormItemLayout } from 'ui-patterns/form/FormItemLayout/FormItemLayout'
 import { ShimmeringLoader } from 'ui-patterns/ShimmeringLoader'
 import { z } from 'zod'
@@ -38,8 +40,18 @@ import {
   type PaymentMethodElementRef,
 } from '@/components/interfaces/Billing/Payment/PaymentMethods/NewPaymentMethodElement'
 import SpendCapModal from '@/components/interfaces/Billing/SpendCapModal'
+import {
+  ORG_KIND_DEFAULT,
+  ORG_SIZE_DEFAULT,
+  onboardingSurveySchema,
+  type OrgKind,
+  type OrgSize,
+} from '@/components/interfaces/OnboardingSurvey/OnboardingSurvey.constants'
+import { OnboardingSurveyFields } from '@/components/interfaces/OnboardingSurvey/OnboardingSurveyFields'
+import { markFollowUpPending } from '@/components/interfaces/OnboardingSurvey/OnboardingSurveyFollowUp.utils'
 import { InlineLink } from '@/components/ui/InlineLink'
 import Panel from '@/components/ui/Panel'
+import { useOnboardingSurveyMutation } from '@/data/organizations/onboarding-survey-mutation'
 import { useOrganizationCreateMutation } from '@/data/organizations/organization-create-mutation'
 import { useOrganizationCreationPreview } from '@/data/organizations/organization-creation-preview'
 import { useOrganizationsQuery } from '@/data/organizations/organizations-query'
@@ -48,28 +60,21 @@ import { useProjectsInfiniteQuery } from '@/data/projects/projects-infinite-quer
 import { SetupIntentResponse } from '@/data/stripe/setup-intent-mutation'
 import { useConfirmPendingSubscriptionCreateMutation } from '@/data/subscriptions/org-subscription-confirm-pending-create'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
-import { useLocalStorageQuery } from '@/hooks/misc/useLocalStorage'
+import { useLastVisitedOrganization } from '@/hooks/misc/useLastVisitedOrganization'
+import { getLocalStorageQueryKey } from '@/hooks/misc/useLocalStorage'
 import { PRICING_TIER_LABELS_ORG, STRIPE_PUBLIC_KEY } from '@/lib/constants'
+import { validateReturnTo } from '@/lib/gotrue'
+import { timeout } from '@/lib/helpers'
 import { useProfile } from '@/lib/profile'
+import {
+  classifyApiError,
+  classifyStripeError,
+  classifyValidationError,
+} from '@/lib/telemetry/funnel-errors'
+import { useTrack } from '@/lib/telemetry/track'
+import { useTrackFunnelError } from '@/lib/telemetry/use-track-funnel-error'
 
-const ORG_KIND_TYPES = {
-  PERSONAL: 'Personal',
-  EDUCATIONAL: 'Educational',
-  STARTUP: 'Startup',
-  AGENCY: 'Agency',
-  COMPANY: 'Company',
-  UNDISCLOSED: 'N/A',
-}
-const ORG_KIND_DEFAULT = 'PERSONAL'
-
-const ORG_SIZE_TYPES = {
-  '1': '1 - 10',
-  '10': '10 - 49',
-  '50': '50 - 99',
-  '100': '100 - 299',
-  '300': 'More than 300',
-}
-const ORG_SIZE_DEFAULT = '1'
+const SURVEY_SUBMIT_MAX_WAIT_MS = 3_000
 
 interface NewOrgFormProps {
   onPaymentMethodReset: () => void
@@ -79,19 +84,12 @@ interface NewOrgFormProps {
 
 const plans = ['FREE', 'PRO', 'TEAM'] as const
 
-const formSchema = z.object({
+const formSchema = onboardingSurveySchema.extend({
+  name: z.string().trim().min(1, 'Organization name is required'),
   plan: z
     .string()
     .transform((val) => val.toUpperCase())
     .pipe(z.enum(plans)),
-  name: z.string().min(1, 'Organization name is required'),
-  kind: z
-    .string()
-    .transform((val) => val.toUpperCase())
-    .pipe(
-      z.enum(['PERSONAL', 'EDUCATIONAL', 'STARTUP', 'AGENCY', 'COMPANY', 'UNDISCLOSED'] as const)
-    ),
-  size: z.enum(['1', '10', '50', '100', '300'] as const),
   spend_cap: z.boolean(),
 })
 
@@ -101,10 +99,6 @@ const stripePromise = loadStripe(STRIPE_PUBLIC_KEY)
 
 const FORM_ID = 'new-org-form'
 
-/**
- * No org selected yet, create a new one
- * [Joshen] Need to refactor to use Form_Shadcn here
- */
 export const NewOrgForm = ({
   onPaymentMethodReset,
   setupIntent,
@@ -112,18 +106,15 @@ export const NewOrgForm = ({
 }: NewOrgFormProps) => {
   const router = useRouter()
   const user = useProfile()
+  const track = useTrack()
   const { resolvedTheme } = useTheme()
+  const { lastVisitedOrganization } = useLastVisitedOrganization()
 
   const isBillingEnabled = useIsFeatureEnabled('billing:all')
 
   const { data: organizations, isSuccess } = useOrganizationsQuery()
   const { data } = useProjectsInfiniteQuery({})
   const projects = useMemo(() => data?.pages.flatMap((page) => page.projects) ?? [], [data?.pages])
-
-  const [lastVisitedOrganization] = useLocalStorageQuery(
-    LOCAL_STORAGE_KEYS.LAST_VISITED_ORGANIZATION,
-    ''
-  )
 
   const freeOrgs = (organizations || []).filter((it) => it.plan.id === 'free')
 
@@ -164,19 +155,30 @@ export const NewOrgForm = ({
     defaultValues: {
       plan: defaultValues.plan.toUpperCase() as (typeof plans)[number],
       name: defaultValues.name,
-      kind: defaultValues.kind as typeof ORG_KIND_DEFAULT,
-      size: defaultValues.size as keyof typeof ORG_SIZE_TYPES,
+      kind: defaultValues.kind as OrgKind,
+      size: defaultValues.size as OrgSize,
       spend_cap: defaultValues.spend_cap,
+      building: '',
+      can_code: '',
     },
   })
+
+  // What was submitted, fixed at submit: the survey step runs after creation
+  // (much later after a card confirmation), when the form values may have moved
+  // on. kind/size are left out of org creation: the survey endpoint saves them
+  // and keeps only the first response per user and org, so sending them at
+  // creation too would swallow the survey call.
+  const orgSubmission = useRef<FormState | null>(null)
 
   useEffect(() => {
     form.reset({
       plan: defaultValues.plan.toUpperCase() as (typeof plans)[number],
       name: defaultValues.name,
-      kind: defaultValues.kind as typeof ORG_KIND_DEFAULT,
-      size: defaultValues.size as keyof typeof ORG_SIZE_TYPES,
+      kind: defaultValues.kind as OrgKind,
+      size: defaultValues.size as OrgSize,
       spend_cap: defaultValues.spend_cap,
+      building: form.getValues('building'),
+      can_code: form.getValues('can_code'),
     })
   }, [defaultValues, form])
 
@@ -187,6 +189,14 @@ export const NewOrgForm = ({
       form.setValue('name', prefilledOrgName)
     }
   }, [isSuccess, form, organizations?.length, user.profile?.username, user.isSuccess])
+
+  const hasTrackedFormExposed = useRef(false)
+  useEffect(() => {
+    if (hasTrackedFormExposed.current) return
+    if (!user.isSuccess) return
+    hasTrackedFormExposed.current = true
+    track('organization_creation_form_exposed')
+  }, [user.isSuccess, track])
 
   const [latestAddress, setLatestAddress] = useState<CustomerAddress>()
   const [latestTaxId, setLatestTaxId] = useState<CustomerTaxId | null>()
@@ -209,8 +219,11 @@ export const NewOrgForm = ({
     setLatestTaxId(taxId)
   }, [])
 
-  const selectedPlan = form.watch('plan')
-  const selectedSpendCap = form.watch('spend_cap')
+  const selectedPlan = useWatch({ control: form.control, name: 'plan' })
+  const selectedSpendCap = useWatch({
+    control: form.control,
+    name: 'spend_cap',
+  })
 
   useEffect(() => {
     if (selectedPlan === 'FREE' || !setupIntent) {
@@ -250,25 +263,103 @@ export const NewOrgForm = ({
     [freeOrgs, projectsByOrg]
   )
 
+  const trackFunnelError = useTrackFunnelError()
+
   const { mutate: createOrganization } = useOrganizationCreateMutation({
     onSuccess: async (org) => {
       if ('pending_payment_intent_secret' in org && org.pending_payment_intent_secret) {
         setPaymentIntentSecret(org.pending_payment_intent_secret)
       } else {
-        onOrganizationCreated(org as { slug: string })
+        await onOrganizationCreated(org as { slug: string })
       }
     },
     onError: (data) => {
-      toast.error(data.message, { duration: 10_000 })
+      const toastId = toast.error(data.message, {
+        duration: 10_000,
+        dismissible: true,
+        position: 'bottom-center',
+      })
+      trackFunnelError('org_creation', classifyApiError('org_creation', data), 'toast', toastId)
       setNewOrgLoading(false)
     },
   })
+  const { mutateAsync: submitOnboardingSurvey } = useOnboardingSurveyMutation()
+  const queryClient = useQueryClient()
+
+  const submitOrganizationSurvey = async (slug: string) => {
+    const submission = orgSubmission.current
+    if (!submission) return
+
+    const { building, can_code: canCode, kind } = submission
+    const size = kind === 'COMPANY' ? submission.size : undefined
+    // Kind and size always hold a value, so only count them as answered when changed
+    const hasKind = kind !== defaultValues.kind.toUpperCase()
+    const hasSize = size !== undefined && size !== defaultValues.size
+    const hasBuilding = building !== ''
+    const hasCanCode = canCode !== ''
+    const profileId = user.profile?.gotrue_id
+
+    const surveyProperties = {
+      surface: 'org_form' as const,
+      hasKind,
+      hasBuilding,
+      hasCanCode,
+    }
+    const groupOverrides = { organization: slug }
+
+    const markSurveyFollowUpPending = () => {
+      if (!profileId) return
+      markFollowUpPending({ profileId, orgSlug: slug, kind, size })
+      // A slow survey call can fail after the redirect to the new org, once the
+      // follow-up card has already read (and cached) this key as empty
+      queryClient.invalidateQueries({
+        queryKey: getLocalStorageQueryKey(
+          LOCAL_STORAGE_KEYS.ONBOARDING_SURVEY_FOLLOW_UP(profileId, slug)
+        ),
+      })
+    }
+
+    // Nothing answered: send nothing yet so the creator's follow-up answers
+    // aren't dropped (the survey endpoint keeps one response per user and org).
+    // Kind/size ride along with the follow-up, since this is their only save path.
+    if (!hasKind && !hasSize && !hasBuilding && !hasCanCode) {
+      track(
+        'onboarding_survey_dismissed',
+        { surface: 'org_form', reason: 'org_form_blank' },
+        groupOverrides
+      )
+      markSurveyFollowUpPending()
+      return
+    }
+
+    track('onboarding_survey_submit_button_clicked', surveyProperties, groupOverrides)
+
+    try {
+      await submitOnboardingSurvey({
+        slug,
+        kind,
+        size,
+        building: building || undefined,
+        can_code: canCode || undefined,
+      })
+    } catch {
+      track('onboarding_survey_submit_failed', surveyProperties, groupOverrides)
+      markSurveyFollowUpPending()
+    }
+  }
 
   const { mutate: confirmPendingSubscriptionChange } = useConfirmPendingSubscriptionCreateMutation({
-    onSuccess: (data) => {
+    onSuccess: async (data) => {
       if (data && 'slug' in data) {
-        onOrganizationCreated({ slug: data.slug })
+        await onOrganizationCreated({ slug: data.slug })
       }
+    },
+    onError: (error) => {
+      const toastId = toast.error(error.message, {
+        dismissible: true,
+        duration: 10_000,
+      })
+      trackFunnelError('org_creation', classifyApiError('org_creation', error), 'toast', toastId)
     },
   })
 
@@ -276,30 +367,46 @@ export const NewOrgForm = ({
     // Reset payment intent secret to ensure another attempt works as expected
     setPaymentIntentSecret('')
 
-    if (paymentIntentConfirmation.paymentIntent?.status === 'succeeded') {
+    const submission = orgSubmission.current
+    if (paymentIntentConfirmation.paymentIntent?.status === 'succeeded' && submission) {
       await confirmPendingSubscriptionChange({
         payment_intent_id: paymentIntentConfirmation.paymentIntent.id,
-        name: form.getValues('name'),
-        kind: form.getValues('kind'),
-        size: form.getValues('size'),
+        name: submission.name,
       })
     } else {
       // If the payment intent is not successful, we reset the payment method and show an error
-      toast.error(`Could not confirm payment. Please try again or use a different card.`, {
-        duration: 10_000,
-      })
+      const toastId = toast.error(
+        `Could not confirm payment. Please try again or use a different card.`,
+        { duration: 10_000 }
+      )
+      trackFunnelError(
+        'org_creation',
+        classifyStripeError(paymentIntentConfirmation.error),
+        'toast',
+        toastId
+      )
       resetPaymentMethod()
       setNewOrgLoading(false)
     }
   }
 
-  const onOrganizationCreated = (org: { slug: string }) => {
+  const onOrganizationCreated = async (org: { slug: string }) => {
+    if (submittedTier.current) {
+      track(
+        'organization_creation_completed',
+        { tier: submittedTier.current },
+        { organization: org.slug }
+      )
+    }
+
+    await Promise.race([submitOrganizationSurvey(org.slug), timeout(SURVEY_SUBMIT_MAX_WAIT_MS)])
+
     const prefilledProjectName = user.profile?.username
       ? user.profile.username + `'s Project`
       : 'My Project'
 
     if (searchParams.returnTo) {
-      const url = new URL(searchParams.returnTo, window.location.origin)
+      const url = new URL(validateReturnTo(searchParams.returnTo, '/'), window.location.origin)
       if (searchParams.auth_id) {
         url.searchParams.set('auth_id', searchParams.auth_id)
       }
@@ -320,8 +427,10 @@ export const NewOrgForm = ({
     } as StripeElementsOptions
   }, [paymentIntentSecret, resolvedTheme])
 
+  const submittedTier = useRef<'tier_free' | 'tier_pro' | 'tier_payg' | 'tier_team' | null>(null)
+
   async function createOrg(
-    formValues: z.infer<typeof formSchema>,
+    formValues: FormState,
     paymentMethodId?: string,
     customerData?: {
       address: CustomerAddress | null
@@ -330,16 +439,16 @@ export const NewOrgForm = ({
     }
   ) {
     const dbTier = formValues.plan === 'PRO' && !formValues.spend_cap ? 'PAYG' : formValues.plan
+    const tier = ('tier_' + dbTier.toLowerCase()) as
+      | 'tier_payg'
+      | 'tier_pro'
+      | 'tier_free'
+      | 'tier_team'
+    submittedTier.current = tier
 
     createOrganization({
       name: formValues.name,
-      kind: formValues.kind,
-      tier: ('tier_' + dbTier.toLowerCase()) as
-        | 'tier_payg'
-        | 'tier_pro'
-        | 'tier_free'
-        | 'tier_team',
-      ...(formValues.kind == 'COMPANY' ? { size: formValues.size } : {}),
+      tier,
       payment_method: paymentMethodId,
       billing_name: dbTier === 'FREE' ? undefined : customerData?.billing_name,
       address: dbTier === 'FREE' ? null : customerData?.address,
@@ -351,6 +460,7 @@ export const NewOrgForm = ({
 
   const onSubmit: SubmitHandler<z.infer<typeof formSchema>> = async (formValues) => {
     setNewOrgLoading(true)
+    orgSubmission.current = formValues
 
     if (formValues.plan === 'FREE') {
       await createOrg(formValues)
@@ -378,7 +488,12 @@ export const NewOrgForm = ({
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit(onSubmit)} id={FORM_ID}>
+      <form
+        onSubmit={form.handleSubmit(onSubmit, (errors) =>
+          trackFunnelError('org_creation', classifyValidationError('org_creation', errors), 'form')
+        )}
+        id={FORM_ID}
+      >
         <Panel
           title={
             <div key="panel-title">
@@ -392,7 +507,6 @@ export const NewOrgForm = ({
           footer={
             <div key="panel-footer" className="flex w-full items-center justify-between">
               <Button
-                type="default"
                 disabled={newOrgLoading || paymentConfirmationLoading}
                 onClick={() => {
                   if (!!lastVisitedOrganization) router.push(`/org/${lastVisitedOrganization}`)
@@ -404,8 +518,8 @@ export const NewOrgForm = ({
 
               <Button
                 form={FORM_ID}
-                htmlType="submit"
-                type="primary"
+                type="submit"
+                variant="primary"
                 loading={newOrgLoading}
                 disabled={newOrgLoading || creationPreviewIsFetching}
               >
@@ -446,67 +560,6 @@ export const NewOrgForm = ({
                 )}
               />
             </Panel.Content>
-            <Panel.Content>
-              <FormField
-                control={form.control}
-                name="kind"
-                render={({ field }) => (
-                  <FormItemLayout
-                    label="Type"
-                    layout="horizontal"
-                    description="What best describes your organization?"
-                  >
-                    <FormControl>
-                      <Select value={field.value} onValueChange={field.onChange}>
-                        <SelectTrigger className="w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-
-                        <SelectContent>
-                          {Object.entries(ORG_KIND_TYPES).map(([k, v]) => (
-                            <SelectItem key={k} value={k}>
-                              {v}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </FormControl>
-                  </FormItemLayout>
-                )}
-              />
-            </Panel.Content>
-
-            {form.watch('kind') == 'COMPANY' && (
-              <Panel.Content>
-                <FormField
-                  control={form.control}
-                  name="size"
-                  render={({ field }) => (
-                    <FormItemLayout
-                      label="Company size"
-                      layout="horizontal"
-                      description="How many people are in your company?"
-                    >
-                      <FormControl>
-                        <Select value={field.value} onValueChange={field.onChange}>
-                          <SelectTrigger className="w-full">
-                            <SelectValue />
-                          </SelectTrigger>
-
-                          <SelectContent>
-                            {Object.entries(ORG_SIZE_TYPES).map(([k, v]) => (
-                              <SelectItem key={k} value={k}>
-                                {v}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </FormControl>
-                    </FormItemLayout>
-                  )}
-                />
-              </Panel.Content>
-            )}
 
             {isBillingEnabled && (
               <Panel.Content>
@@ -551,7 +604,7 @@ export const NewOrgForm = ({
               </Panel.Content>
             )}
 
-            {form.watch('plan') === 'PRO' && (
+            {selectedPlan === 'PRO' && (
               <>
                 <Panel.Content className="border-b border-panel-border-interior-light dark:border-panel-border-interior-dark">
                   <FormField
@@ -562,7 +615,7 @@ export const NewOrgForm = ({
                         label={
                           <div className="flex space-x-2 text-sm items-center">
                             <span>Spend Cap</span>
-                            <HelpCircle
+                            <HelpCircleIcon
                               size={16}
                               strokeWidth={1.5}
                               className="transition opacity-50 cursor-pointer hover:opacity-100"
@@ -592,7 +645,7 @@ export const NewOrgForm = ({
               </>
             )}
 
-            {setupIntent && form.watch('plan') !== 'FREE' && (
+            {setupIntent && selectedPlan !== 'FREE' && (
               <Panel.Content className="pt-5">
                 <Elements stripe={stripePromise} options={stripeOptionsPaymentMethod}>
                   <NewPaymentMethodElement
@@ -638,6 +691,16 @@ export const NewOrgForm = ({
             {hasFreeOrgWithProjects && form.getValues('plan') !== 'FREE' && (
               <UpgradeExistingOrganizationCallout />
             )}
+
+            <Panel.Content>
+              <CollapsibleCardSection
+                title="Help improve Supabase"
+                description="Optional questions to help improve the Supabase experience"
+                defaultOpen
+              >
+                <OnboardingSurveyFields control={form.control} />
+              </CollapsibleCardSection>
+            </Panel.Content>
           </div>
         </Panel>
 
@@ -650,7 +713,13 @@ export const NewOrgForm = ({
               }
               onLoadingChange={(loading) => setPaymentConfirmationLoading(loading)}
               onError={(err) => {
-                toast.error(err.message, { duration: 10_000 })
+                const toastId = toast.error(err.message, { duration: 10_000 })
+                trackFunnelError(
+                  'org_creation',
+                  { errorCategory: 'payment', errorReason: 'payment_error' },
+                  'toast',
+                  toastId
+                )
                 setNewOrgLoading(false)
                 resetPaymentMethod()
               }}
