@@ -17,3 +17,7 @@ docker-compose.override.yml
 .envrc
 .supabase-version
 backups
+!volumes/functions/main/logging.ts
+!volumes/functions/main/events/
+volumes/functions/main/events/**
+!volumes/functions/main/events/index.ts
