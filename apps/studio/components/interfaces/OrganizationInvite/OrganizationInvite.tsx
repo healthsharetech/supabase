@@ -1,10 +1,9 @@
+import { Link, useNavigate } from '@tanstack/react-router'
 import { useIsLoggedIn, useParams } from 'common'
-import Link from 'next/link'
-import { useRouter } from 'next/router'
-import type { ReactNode } from 'react'
-import { toast } from 'sonner'
+import { type ReactNode } from 'react'
 import { Button, Card, CardContent } from 'ui'
-import { Admonition, ShimmeringLoader } from 'ui-patterns'
+import { Admonition } from 'ui-patterns/Admonition'
+import { ShimmeringLoader } from 'ui-patterns/ShimmeringLoader'
 
 import {
   getOrganizationInviteContent,
@@ -13,6 +12,7 @@ import {
 import { OrganizationInviteError } from './OrganizationInviteError'
 import {
   InterstitialAccountRow,
+  InterstitialActionError,
   InterstitialLayout,
   SupabaseLogo,
 } from '@/components/layouts/InterstitialLayout'
@@ -22,11 +22,11 @@ import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
 import { useProfile, useProfileNameAndPicture } from '@/lib/profile'
 
 export const OrganizationInvite = () => {
-  const router = useRouter()
+  const navigate = useNavigate()
   const isLoggedIn = useIsLoggedIn()
+  const { slug, token } = useParams()
   const { profile, isLoading: isLoadingProfile } = useProfile()
   const { username, avatarUrl, primaryEmail } = useProfileNameAndPicture()
-  const { slug, token } = useParams()
 
   const isSignUpEnabled = useIsFeatureEnabled('dashboard_auth:sign_up')
 
@@ -51,7 +51,6 @@ export const OrganizationInvite = () => {
     isLoadingInvitation,
     isLoadingProfile,
     isLoggedIn,
-    isRouterReady: router.isReady,
     isSuccessInvitation,
     profileExists: !!profile,
   })
@@ -59,22 +58,24 @@ export const OrganizationInvite = () => {
   const isInvitationLoading = inviteStatus === 'loading'
   const inviteContent = getOrganizationInviteContent({
     data,
+    error,
     isSignUpEnabled,
     status: inviteStatus,
   })
   const hasError = ['wrong-account', 'expired', 'invalid', 'error'].includes(inviteStatus)
-  const loginRedirectLink = `/sign-in?returnTo=${encodeURIComponent(`/join?token=${token}&slug=${slug}`)}`
-  const signupRedirectLink = `/sign-up?returnTo=${encodeURIComponent(`/join?token=${token}&slug=${slug}`)}`
+  const returnTo = `/join?token=${token}&slug=${slug}`
 
-  const { mutate: joinOrganization, isPending: isJoining } =
-    useOrganizationAcceptInvitationMutation({
-      onSuccess: () => {
-        router.push('/organizations')
-      },
-      onError: (error) => {
-        toast.error(`Failed to join organization: ${error.message}`)
-      },
-    })
+  const mfaRequiredError = error?.message.includes('MFA required')
+
+  const {
+    mutate: joinOrganization,
+    isPending: isJoining,
+    error: joinError,
+  } = useOrganizationAcceptInvitationMutation({
+    onSuccess: () => {
+      navigate({ to: '/organizations' })
+    },
+  })
 
   async function handleJoinOrganization() {
     if (!slug) return console.error('Slug is required')
@@ -85,21 +86,21 @@ export const OrganizationInvite = () => {
   const withLayout = (children: ReactNode) => (
     <InterstitialLayout
       logo={<SupabaseLogo />}
+      titleClassName="text-xl"
       title={
         isInvitationLoading ? (
           <ShimmeringLoader className="mx-auto h-7 w-36 max-w-full py-0" />
-        ) : inviteContent.title ? (
+        ) : (
           inviteContent.title
-        ) : undefined
+        )
       }
       description={
         isInvitationLoading ? (
           <ShimmeringLoader className="mx-auto h-4 w-48 max-w-full py-0" />
-        ) : inviteContent.description ? (
+        ) : (
           inviteContent.description
-        ) : undefined
+        )
       }
-      titleClassName="text-xl"
     >
       <div className="px-6 pb-6">{children}</div>
     </InterstitialLayout>
@@ -108,12 +109,16 @@ export const OrganizationInvite = () => {
   if (isSignedOut) {
     return withLayout(
       <div className="flex flex-col gap-2">
-        <Button asChild type="primary" block>
-          <Link href={loginRedirectLink}>Sign in</Link>
+        <Button asChild variant="primary" block>
+          <Link to="/sign-in" search={{ returnTo }}>
+            Sign in
+          </Link>
         </Button>
         {isSignUpEnabled && (
-          <Button asChild type="default" block>
-            <Link href={signupRedirectLink}>Create an account</Link>
+          <Button asChild block>
+            <Link to="/sign-up" search={{ returnTo }}>
+              Sign up
+            </Link>
           </Button>
         )}
       </div>
@@ -147,8 +152,18 @@ export const OrganizationInvite = () => {
           type="warning"
           description="This invite has already been accepted or declined."
         />
-        <Button type="default" block asChild>
-          <Link href="/">Back to dashboard</Link>
+        <Button block asChild>
+          <Link to="/">Back to dashboard</Link>
+        </Button>
+      </div>
+    )
+  }
+
+  if (mfaRequiredError) {
+    return withLayout(
+      <div className="flex flex-col gap-3">
+        <Button block asChild>
+          <Link to="/account/security">Go to account settings</Link>
         </Button>
       </div>
     )
@@ -171,7 +186,7 @@ export const OrganizationInvite = () => {
 
       <div className="flex flex-col gap-2">
         <Button
-          type="primary"
+          variant="primary"
           block
           loading={isJoining}
           disabled={isJoining}
@@ -179,9 +194,12 @@ export const OrganizationInvite = () => {
         >
           Accept invite
         </Button>
-        <Button asChild type="text" block>
-          <Link href="/projects">Decline</Link>
+        <Button asChild variant="text" block>
+          <Link to="/organizations">Decline</Link>
         </Button>
+        <InterstitialActionError
+          error={joinError && `Failed to join organization: ${joinError.message}`}
+        />
       </div>
     </div>
   )

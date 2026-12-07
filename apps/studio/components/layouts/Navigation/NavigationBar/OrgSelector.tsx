@@ -1,16 +1,13 @@
 import { useBreakpoint, useParams } from 'common'
-import { Boxes, ChevronsUpDown, Plus } from 'lucide-react'
-import Link from 'next/link'
-import { useRouter } from 'next/router'
+import { BoxesIcon, ChevronsUpDownIcon, PlusIcon } from 'lucide-react'
 import { useState } from 'react'
 import {
-  Command_Shadcn_,
-  CommandEmpty_Shadcn_,
-  CommandGroup_Shadcn_,
-  CommandInput_Shadcn_,
-  CommandItem_Shadcn_,
-  CommandList_Shadcn_,
-  CommandSeparator_Shadcn_,
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandList,
+  CommandSeparator,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -23,13 +20,15 @@ import { ShimmeringLoader } from 'ui-patterns/ShimmeringLoader'
 
 import { OrgSelectorSheet } from './OrgSelectorSheet'
 import { OrgCommandItem } from '@/components/layouts/AppLayout/OrgCommandItem'
+import { CommandItemLink } from '@/components/ui/CommandItemLink'
 import { useOrganizationsQuery } from '@/data/organizations/organizations-query'
 import { useOrgProjectsInfiniteQuery } from '@/data/projects/org-projects-infinite-query'
 import { useIsFeatureEnabled } from '@/hooks/misc/useIsFeatureEnabled'
+import { useRoutePattern } from '@/hooks/misc/useRoutePattern'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
 
 export function OrgSelector() {
-  const router = useRouter()
+  const routePattern = useRoutePattern()
   const { slug: routeSlug } = useParams()
   const { data: selectedOrganization } = useSelectedOrganizationQuery()
   const { data: organizations, isPending: isLoadingOrganizations } = useOrganizationsQuery()
@@ -41,7 +40,7 @@ export function OrgSelector() {
   const isPlatformOrg = selectedOrganization?.plan?.id === 'platform'
   const selectedOrgInitial = selectedOrganization?.name?.trim().charAt(0).toUpperCase() || 'O'
   const { data: projects } = useOrgProjectsInfiniteQuery(
-    { slug, limit: 1 },
+    { slug },
     { enabled: Boolean(slug) && !isPlatformOrg }
   )
 
@@ -71,12 +70,12 @@ export function OrgSelector() {
         </div>
         {selectedOrganization && (
           <div className="flex items-center gap-1 truncate text-foreground-light leading-tight text-xs">
-            <Boxes className="shrink-0 size-3" strokeWidth={1.5} />
+            <BoxesIcon className="shrink-0 size-3" strokeWidth={1.5} />
             <span>{projectsLabel}</span>
           </div>
         )}
       </div>
-      <ChevronsUpDown
+      <ChevronsUpDownIcon
         strokeWidth={1}
         className="ml-auto text-foreground-light md:hidden md:group-hover:block w-4! h-4!"
       />
@@ -107,11 +106,11 @@ export function OrgSelector() {
         <Popover open={open} onOpenChange={setOpen} modal={false}>
           <PopoverTrigger asChild>{triggerButton}</PopoverTrigger>
           <PopoverContent className="p-0" side="bottom" align="start">
-            <Command_Shadcn_>
-              <CommandInput_Shadcn_ placeholder="Find organization..." />
-              <CommandList_Shadcn_>
-                <CommandEmpty_Shadcn_>No organizations found</CommandEmpty_Shadcn_>
-                <CommandGroup_Shadcn_>
+            <Command>
+              <CommandInput placeholder="Find organization..." />
+              <CommandList>
+                <CommandEmpty>No organizations found</CommandEmpty>
+                <CommandGroup>
                   <ScrollArea
                     className={(organizations || []).length > 7 ? 'h-full md:h-[210px]' : ''}
                   >
@@ -120,50 +119,40 @@ export function OrgSelector() {
                         key={org.slug}
                         org={org}
                         selectedSlug={slug}
-                        routePathname={router.pathname}
+                        routePathname={routePattern}
                         hasRouteSlug={!!routeSlug}
                         onClose={() => setOpen(false)}
                       />
                     ))}
                   </ScrollArea>
-                </CommandGroup_Shadcn_>
-                <CommandSeparator_Shadcn_ />
-                <CommandGroup_Shadcn_>
-                  <CommandItem_Shadcn_
-                    className="cursor-pointer w-full"
-                    onSelect={() => {
-                      setOpen(false)
-                      router.push('/organizations')
-                    }}
-                    onClick={() => setOpen(false)}
+                </CommandGroup>
+                <CommandSeparator />
+                <CommandGroup>
+                  <CommandItemLink
+                    href="/organizations"
+                    className="cursor-pointer w-full gap-2"
+                    onSelect={() => setOpen(false)}
                   >
-                    <Link href="/organizations" className="flex items-center gap-2 w-full">
-                      <p>All Organizations</p>
-                    </Link>
-                  </CommandItem_Shadcn_>
-                </CommandGroup_Shadcn_>
+                    <p>All Organizations</p>
+                  </CommandItemLink>
+                </CommandGroup>
                 {organizationCreationEnabled && (
                   <>
-                    <CommandSeparator_Shadcn_ />
-                    <CommandGroup_Shadcn_>
-                      <CommandItem_Shadcn_
-                        className="cursor-pointer w-full"
-                        onSelect={() => {
-                          setOpen(false)
-                          router.push('/new')
-                        }}
-                        onClick={() => setOpen(false)}
+                    <CommandSeparator />
+                    <CommandGroup>
+                      <CommandItemLink
+                        href="/new"
+                        className="cursor-pointer w-full gap-2"
+                        onSelect={() => setOpen(false)}
                       >
-                        <Link href="/new" className="flex items-center gap-2 w-full">
-                          <Plus size={14} strokeWidth={1.5} />
-                          <p>New organization</p>
-                        </Link>
-                      </CommandItem_Shadcn_>
-                    </CommandGroup_Shadcn_>
+                        <PlusIcon size={14} strokeWidth={1.5} />
+                        <p>New organization</p>
+                      </CommandItemLink>
+                    </CommandGroup>
                   </>
                 )}
-              </CommandList_Shadcn_>
-            </Command_Shadcn_>
+              </CommandList>
+            </Command>
           </PopoverContent>
         </Popover>
       </SidebarMenuItem>

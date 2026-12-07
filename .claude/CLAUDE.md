@@ -38,19 +38,37 @@ The `.env` is managed in 1Password (not `.env.example`).
 
 **Disabled services** (commented out in `docker/docker-compose.yml`, not deleted):
 - `studio` — gives DB access without a password; never run on prod.
-- `analytics` (logflare) — unused; the `admin` service takes its place.
-- `vector` — logs go to CloudWatch via `awslogs`, not logflare.
-- `supavisor` — skipped; clients connect directly to Postgres.
+- `api-gw` (Envoy) — upstream's default gateway since 0.8.0. This fork stays
+  on Kong. Do not start Envoy next to Kong; both want port 8000. Do not layer
+  `docker-compose.kong.yml` either: Kong is already the `kong` service.
+- `analytics` (logflare) and `vector` — moved upstream into
+  `docker-compose.logs.yml`. Do not enable that override; logs go to
+  CloudWatch via `awslogs`.
+- `supavisor` — skipped; clients connect directly to Postgres. The commented
+  ports are bound to `127.0.0.1`.
 - `functions` (edge-runtime) — all edge functions were removed
   (`reimbursement-tracker-web#330`); disabled to reduce attack surface.
 
-**Running services:** `admin, auth, db, imgproxy, kong, meta, realtime, rest, storage`.
+**Running services:** `admin, admin-scheduler, admin-worker, auth, db, imgproxy, kong, meta, realtime, rest, storage`.
 
 **Other compose changes:**
 - Every running service has an `awslogs` (CloudWatch) `logging:` block
   (`awslogs-region: ${AWS_REGION}`, `awslogs-group: supabase`, `tag`).
-- `db` exposes `${POSTGRES_PORT}:5432` directly (supavisor disabled).
-- `kong`: its `depends_on: studio` is commented out so the gateway can start.
+- `db` publishes `127.0.0.1:${POSTGRES_PORT}:5432` (supavisor disabled).
+  Kong stays on all interfaces so the load balancer can reach it.
+- `kong`: image `kong/kong:3.9.5`; `depends_on: studio` commented out;
+  `KONG_ROUTER_FLAVOR: expressions`; `KONG_DNS_VALID_TTL` and
+  `KONG_DNS_STALE_TTL` both `5` (the stale TTL is the PR #4 fix; upstream
+  only set the valid TTL). Network alias `api-gw` so upstream's
+  `http://api-gw:8000` URLs still resolve. Upstream bumped Kong to 3.9.5
+  only in `docker-compose.kong.yml` (HTTP/2 CVEs). This fork does not run
+  that override, so the tag is set on the `kong` service in this file.
+  Do not put `dns_opt` / `dns_search` on Kong; that workaround is for the
+  commented-out Envoy service.
+- Postgres image is **17** (`supabase/postgres:17.6.1.136`). Do not
+  `docker compose up` that image onto the existing PG 15 data directory.
+  Run `sudo bash utils/upgrade-pg17.sh` first. See the header of
+  `docker/docker-compose.yml`.
 - Custom **`admin`** service (`reimbursement-tracker-admin`, Laravel) sits
   where `analytics` was. Built from `docker/admin/{Dockerfile,Caddyfile}`;
   volumes `docker/volumes/admin/{app,caddy_data,caddy_config}`; large
@@ -62,11 +80,36 @@ The `.env` is managed in 1Password (not `.env.example`).
 - `storage`: S3 backend — `STORAGE_BACKEND: s3`,
   `GLOBAL_S3_BUCKET: ${AWS_S3_BUCKET}`, `REGION: ${AWS_REGION}`,
   `TENANT_ID: storage-single-tenant`. Credentials via EC2 instance IAM role.
-- `realtime`: `RLIMIT_NOFILE: ""` — workaround for an EC2 crash.
+- `realtime`: `RLIMIT_NOFILE: ""` — workaround for an EC2 crash. Upstream
+  now sets `RLIMIT_NOFILE: "10000"`; do not take that value.
+  `DB_ENC_KEY` is `${REALTIME_DB_ENC_KEY}` with no demo fallback.
+  Do not set `REGION`. Realtime `v2.148.3` fixed the missed Postgres
+  Changes bug (realtime#2289 / realtime#2290). 0.8.5 is `v2.177.1`;
+  still do not put `REGION` back.
+  Take upstream's single-node hardening: `GEN_RPC_SOCKET_IP: 127.0.0.1`,
+  `CLUSTER_STRATEGIES: ""`, unset `RELEASE_COOKIE` (entrypoint mints one),
+  and the mounted `volumes/realtime/docker-entrypoint.sh`. Do not set
+  `DNS_NODES`; discovery is disabled by the empty strategy list.
+  Realtime `v2.174.6` and later migrate the database on startup. Those
+  migrations are one-way: rolling back to `v2.148.3` breaks Postgres
+  Changes until the old index is recreated (SQL in the 0.8.5 changelog).
+- `auth` keeps upstream's idle pool (`GOTRUE_DB_MAX_POOL_SIZE` and
+  `GOTRUE_DB_MAX_IDLE_POOL_SIZE`, both `10`). Without the idle size, Auth
+  opens a database connection per query.
+- `rest` does not set `PGRST_DB_USE_LEGACY_GUCS`. PostgREST removed that
+  option in v12 and ignores it. Do not put it back.
+- `storage` keeps the S3 backend and upstream's
+  `UPLOAD_SIGNED_URL_EXPIRATION_TIME: 7200`. Do not restore `POSTGREST_URL`
+  or `GLOBAL_S3_PROTOCOL`; current Storage does not read them.
+- `imgproxy` is `ghcr.io/imgproxy/imgproxy` (not `darthsim/imgproxy`), with
+  upstream's etag, quality, and source-limit settings.
+- `meta` connects as `postgres`, not `supabase_admin` (upstream 0.6.0),
+  and has `init: true` so the healthcheck does not leave zombie processes.
 
 **`docker/volumes/api/kong.yml`:** added `admin` route (`/admin`, `/backend`,
 `/livewire`, `/vendor/livewire` → `http://admin:8080`); studio "dashboard"
-catch-all commented out; `functions-v1` route commented out.
+catch-all commented out; `functions-v1` route commented out (the commented
+block tracks upstream's `sb-api-key` translation).
 
 **`docker/volumes/functions/main/index.ts`:** `.env`-file loader patch. Moot
 (functions disabled) but kept for minimal diff.
@@ -79,6 +122,16 @@ The 2026-05 upgrade introduced:
 - `IMGPROXY_AUTO_WEBP` — set `true` (replaced `IMGPROXY_ENABLE_WEBP_DETECTION`).
 - `S3_PROTOCOL_ACCESS_KEY_ID` / `S3_PROTOCOL_ACCESS_KEY_SECRET` — optional
   (storage S3-protocol API only).
+
+The 2026-10 upgrade (`0eb37adb..564d724e`) adds:
+- `REALTIME_DB_ENC_KEY` — **required**. No compose fallback. Existing rows
+  were encrypted with the old hardcoded demo value `supabaserealtime`; set
+  the 1Password `.env` to the key already in use before deploying.
+- `API_EXTERNAL_URL` — existing var. Upstream now expects it to end in
+  `/auth/v1` (`GOTRUE_JWT_ISSUER` is that value). Append the suffix once if
+  it is missing. Do not double it. Confirm mailer and OAuth callbacks still
+  land on `/auth/v1/...`.
+- Do not set `COMPOSE_FILE`. The deploy must keep using `docker-compose.yml` alone.
 
 ---
 
