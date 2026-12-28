@@ -1,24 +1,22 @@
-import { IS_PLATFORM } from 'common'
-import { ChevronRight } from 'lucide-react'
-import { useRouter } from 'next/router'
-import { parseAsBoolean, parseAsString, useQueryState } from 'nuqs'
-import { useEffect, useRef } from 'react'
+import { useNavigate } from '@tanstack/react-router'
+import { ChevronRightIcon } from 'lucide-react'
 import { Card, CardContent, cn } from 'ui'
 
 import { useAvailableConnectModes } from '../ConnectSheet/useAvailableConnectModes'
 import { CONNECT_ACTIONS } from './ConnectSection.config'
+import { useOpenConnectSheet } from '@/components/interfaces/ConnectSheet/useOpenConnectSheet'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
 import { BASE_PATH, PROJECT_STATUS } from '@/lib/constants'
+import { navigateToUrl } from '@/lib/navigation'
 import { useTrack } from '@/lib/telemetry/track'
 import { useAppStateSnapshot } from '@/state/app-state'
 
 export const ConnectSection = () => {
-  const router = useRouter()
+  const navigate = useNavigate()
   const { data: selectedProject } = useSelectedProjectQuery()
   const { setConnectSheetSource } = useAppStateSnapshot()
   const track = useTrack()
-  const [, setShowConnect] = useQueryState('showConnect', parseAsBoolean.withDefault(false))
-  const [, setConnectTab] = useQueryState('connectTab', parseAsString)
+  const openConnectSheet = useOpenConnectSheet()
 
   const isActiveHealthy = selectedProject?.status === PROJECT_STATUS.ACTIVE_HEALTHY
 
@@ -27,27 +25,17 @@ export const ConnectSection = () => {
     action.mode ? availableModeIds.includes(action.mode) : true
   )
 
-  const hasTrackedExposure = useRef(false)
-
-  useEffect(() => {
-    if (!IS_PLATFORM) return
-    if (hasTrackedExposure.current) return
-    hasTrackedExposure.current = true
-    track('home_connect_section_exposed')
-  }, [track])
-
   const handleActionClick = (action: (typeof CONNECT_ACTIONS)[number]) => {
     track('home_connect_action_clicked', { mode: action.id })
 
     if (action.mode) {
-      setConnectTab(action.mode)
       setConnectSheetSource('connect_section')
-      setShowConnect(true)
+      openConnectSheet({ connectTab: action.mode })
       return
     }
 
     if (action.href && selectedProject?.ref) {
-      router.push(action.href.replace('[ref]', selectedProject.ref))
+      navigateToUrl(navigate, action.href.replace('[ref]', selectedProject.ref))
     }
   }
 
@@ -73,18 +61,27 @@ export const ConnectSection = () => {
         </div>
 
         <CardContent className="relative z-10 p-0">
-          <div className="grid grid-cols-1 xl:grid-cols-5 divide-y xl:divide-y-0 xl:divide-x border-muted">
+          <div className="grid grid-cols-1 xl:grid-cols-6 divide-y xl:divide-y-0 xl:divide-x border-muted">
             {availableActions.map((action) => (
               <button
                 key={action.id}
                 type="button"
+                tabIndex={
+                  (action.requiresActiveProject ?? true)
+                    ? !isActiveHealthy
+                      ? -1
+                      : 0
+                    : !selectedProject?.ref
+                      ? -1
+                      : 0
+                }
                 disabled={
                   (action.requiresActiveProject ?? true) ? !isActiveHealthy : !selectedProject?.ref
                 }
                 onClick={() => handleActionClick(action)}
                 className={cn(
                   'group flex items-center gap-3 p-4 text-left transition-colors min-h-[72px] w-full',
-                  'hover:bg-surface-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand',
+                  'hover:bg-surface-100 focus-ring',
                   'xl:min-h-32 xl:flex-col xl:justify-center xl:p-6 xl:text-center',
                   ((action.requiresActiveProject ?? true)
                     ? !isActiveHealthy
@@ -98,7 +95,7 @@ export const ConnectSection = () => {
                   <p className="text-sm">{action.heading}</p>
                   <p className="text-sm text-foreground-lighter">{action.subheading}</p>
                 </div>
-                <ChevronRight
+                <ChevronRightIcon
                   size={16}
                   className="shrink-0 text-foreground-lighter group-hover:text-foreground xl:hidden"
                 />

@@ -1,39 +1,39 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { PermissionAction } from '@supabase/shared-types/out/constants'
 import { useParams } from 'common'
 import { useEffect, useState } from 'react'
-import { SubmitHandler, useForm } from 'react-hook-form'
+import { SubmitHandler, useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
 import {
   Button,
   Card,
   CardContent,
   CardFooter,
-  cn,
   Form,
   FormControl,
   FormField,
-  FormInputGroupInput,
   Input,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupText,
   Switch,
 } from 'ui'
-import { Admonition, PageSection, PageSectionContent } from 'ui-patterns'
-import { Input as PasswordInput } from 'ui-patterns/DataInputs/Input'
+import { Admonition } from 'ui-patterns/Admonition'
 import { FormItemLayout } from 'ui-patterns/form/FormItemLayout/FormItemLayout'
+import { PageSection, PageSectionContent } from 'ui-patterns/PageSection'
 import * as z from 'zod'
 
 import { urlRegex } from '../Auth.constants'
-import { defaultDisabledSmtpFormValues } from './SmtpForm.constants'
+import { AUTH_TEMPLATE_RESET_TYPES } from '../EmailTemplates/EmailTemplates.constants'
+import { isBeforeFreeTierTemplateBlockCutoff } from '../EmailTemplates/EmailTemplates.utils'
+import { SmtpDisableConfirmationDialog } from './SmtpDisableConfirmationDialog'
+import { defaultDisabledSmtpFormValues, STORED_SECRET_PLACEHOLDER } from './SmtpForm.constants'
 import { generateFormValues, isSmtpEnabled } from './SmtpForm.utils'
-import AlertError from '@/components/ui/AlertError'
+import { AlertError } from '@/components/ui/AlertError'
 import { InlineLink } from '@/components/ui/InlineLink'
-import NoPermission from '@/components/ui/NoPermission'
+import { NoPermission } from '@/components/ui/NoPermission'
 import { useAuthConfigQuery } from '@/data/auth/auth-config-query'
 import { useAuthConfigUpdateMutation } from '@/data/auth/auth-config-update-mutation'
-import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
+import { useAuthTemplateResetMutation } from '@/data/auth/auth-template-reset-mutation'
+import { FGA_PERMISSIONS, useAsyncCheckPermissionsV2 } from '@/hooks/misc/useCheckPermissionsV2'
+import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
+import { preprocessEmptyNumberInput } from '@/lib/forms/zod-number-input'
 
 const smtpEnabledSchema = z.object({
   ENABLE_SMTP: z.literal(true),
@@ -48,8 +48,7 @@ const smtpEnabledSchema = z.object({
     .trim()
     .min(1, 'Host URL is required')
     .regex(urlRegex({ excludeSimpleDomains: false }), 'Must be a valid URL or IP address'),
-  SMTP_PORT: z.preprocess(
-    (val) => (val === '' || val == null ? undefined : val),
+  SMTP_PORT: preprocessEmptyNumberInput(
     z.coerce
       .number({
         required_error: 'Port number is required',
@@ -57,16 +56,6 @@ const smtpEnabledSchema = z.object({
       })
       .min(1, 'Must be a valid port number more than 0')
       .max(65535, 'Must be a valid port number no more than 65535')
-  ),
-  SMTP_MAX_FREQUENCY: z.preprocess(
-    (val) => (val === '' || val == null ? undefined : val),
-    z.coerce
-      .number({
-        required_error: 'Rate limit is required',
-        invalid_type_error: 'Rate limit is required',
-      })
-      .min(1, 'Must be more than 0')
-      .max(32767, 'Must not be more than 32,767 an hour')
   ),
   SMTP_USER: z.string().trim().min(1, 'SMTP Username is required'),
   SMTP_PASS: z.string().trim().optional(),
@@ -77,14 +66,7 @@ const smtpDisabledSchema = z.object({
   SMTP_ADMIN_EMAIL: z.string().optional(),
   SMTP_SENDER_NAME: z.string().optional(),
   SMTP_HOST: z.string().optional(),
-  SMTP_PORT: z.preprocess(
-    (val) => (val === '' || val == null ? undefined : val),
-    z.coerce.number().optional()
-  ),
-  SMTP_MAX_FREQUENCY: z.preprocess(
-    (val) => (val === '' || val == null ? undefined : val),
-    z.coerce.number().optional()
-  ),
+  SMTP_PORT: preprocessEmptyNumberInput(z.coerce.number().optional()),
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
 })
@@ -95,19 +77,31 @@ type SmtpFormValues = z.infer<typeof smtpSchema>
 
 export const SmtpForm = () => {
   const { ref: projectRef } = useParams()
-  const { data: authConfig, error: authConfigError, isError } = useAuthConfigQuery({ projectRef })
+  const {
+    data: authConfig,
+    error: authConfigError,
+    isError,
+    isSuccess,
+  } = useAuthConfigQuery({ projectRef })
+  const { data: selectedProject } = useSelectedProjectQuery()
+
   const { mutate: updateAuthConfig, isPending: isUpdatingConfig } = useAuthConfigUpdateMutation()
+  const { mutateAsync: resetAuthTemplate } = useAuthTemplateResetMutation()
 
-  const [enableSmtp, setEnableSmtp] = useState(false)
+  const [showDisableConfirmation, setShowDisableConfirmation] = useState(false)
+  const [pendingValues, setPendingValues] = useState<SmtpFormValues | null>(null)
 
-  const { can: canReadConfig } = useAsyncCheckPermissions(
-    PermissionAction.READ,
-    'custom_config_gotrue'
+  const { can: canReadConfig } = useAsyncCheckPermissionsV2(
+    FGA_PERMISSIONS.PROJECT.AUTH_CONFIG_READ
   )
-  const { can: canUpdateConfig } = useAsyncCheckPermissions(
-    PermissionAction.UPDATE,
-    'custom_config_gotrue'
+
+  const { can: canUpdateConfig } = useAsyncCheckPermissionsV2(
+    FGA_PERMISSIONS.PROJECT.AUTH_CONFIG_WRITE
   )
+
+  const blockEditingOnReset =
+    !!selectedProject?.inserted_at &&
+    isBeforeFreeTierTemplateBlockCutoff(selectedProject.inserted_at)
 
   const form = useForm<SmtpFormValues>({
     resolver: zodResolver(
@@ -128,7 +122,6 @@ export const SmtpForm = () => {
       SMTP_SENDER_NAME: '',
       SMTP_HOST: '',
       SMTP_PORT: undefined,
-      SMTP_MAX_FREQUENCY: undefined,
       SMTP_USER: '',
       SMTP_PASS: '',
       ENABLE_SMTP: false,
@@ -136,30 +129,20 @@ export const SmtpForm = () => {
   })
 
   const { isDirty } = form.formState
+  // Edits made while a save is in flight would be overwritten by the reset on success
+  const controlsDisabled = !canUpdateConfig || isUpdatingConfig
+  const smtpHost = useWatch({ control: form.control, name: 'SMTP_HOST' })
+  const enableSmtp = useWatch({ control: form.control, name: 'ENABLE_SMTP' })
 
-  // Update form values when auth config is loaded
-  useEffect(() => {
-    if (authConfig) {
-      const formValues = generateFormValues(authConfig)
-      form.reset({
-        ...formValues,
-        ENABLE_SMTP: isSmtpEnabled(authConfig),
-      } as SmtpFormValues)
-      setEnableSmtp(isSmtpEnabled(authConfig))
-    }
-  }, [authConfig, form])
-
-  // Update enableSmtp state when the form field changes
-  useEffect(() => {
-    const subscription = form.watch((value, { name }) => {
-      if (name === 'ENABLE_SMTP') {
-        setEnableSmtp(value.ENABLE_SMTP as boolean)
-      }
-    })
-    return () => subscription.unsubscribe()
-  }, [form])
-
-  const onSubmit: SubmitHandler<SmtpFormValues> = (values) => {
+  const doUpdate = ({
+    values,
+    onSuccess,
+    onError,
+  }: {
+    values: SmtpFormValues
+    onSuccess?: () => void
+    onError?: () => void
+  }) => {
     const { ENABLE_SMTP, ...rest } = values
     const basePayload = ENABLE_SMTP ? rest : defaultDisabledSmtpFormValues
 
@@ -187,13 +170,73 @@ export const SmtpForm = () => {
       {
         onError: (error) => {
           toast.error(`Failed to update settings: ${error.message}`)
+          onError?.()
         },
         onSuccess: () => {
           toast.success('Successfully updated settings')
+          // Treat what was just saved as the new baseline, otherwise the form stays dirty.
+          // The password is write-only, so it always resets to empty. The port input holds strings
+          // but the schema coerces it to a number, so convert it back or editing the port away
+          // and back to its saved value would stay dirty.
+          form.reset(
+            (ENABLE_SMTP
+              ? { ...values, SMTP_PASS: '', SMTP_PORT: String(values.SMTP_PORT) }
+              : { ...generateFormValues(), ENABLE_SMTP: false }) as SmtpFormValues
+          )
+          onSuccess?.()
         },
       }
     )
   }
+
+  const onSubmit: SubmitHandler<SmtpFormValues> = (values) => {
+    const isDisablingSmtp = !values.ENABLE_SMTP && isSmtpEnabled(authConfig)
+
+    if (isDisablingSmtp) {
+      setPendingValues(values)
+      setShowDisableConfirmation(true)
+      return
+    }
+
+    doUpdate({ values })
+  }
+
+  const handleConfirmDisable = (): Promise<void> => {
+    if (!pendingValues || !projectRef) return Promise.resolve()
+
+    return new Promise<void>((resolve, reject) => {
+      doUpdate({
+        values: pendingValues,
+        onSuccess: async () => {
+          setPendingValues(null)
+          try {
+            const results = await Promise.allSettled(
+              AUTH_TEMPLATE_RESET_TYPES.map((template) =>
+                resetAuthTemplate({ projectRef, template })
+              )
+            )
+            if (results.some((r) => r.status === 'rejected')) {
+              toast.error('SMTP disabled, but some email templates could not be reset')
+            }
+          } finally {
+            resolve()
+          }
+        },
+        onError: reject,
+      })
+    })
+  }
+
+  useEffect(() => {
+    if (isSuccess) {
+      const formValues = generateFormValues(authConfig)
+      form.reset({
+        ...formValues,
+        ENABLE_SMTP: isSmtpEnabled(authConfig),
+      } as SmtpFormValues)
+    }
+    // oxlint-disable-next-line react/exhaustive-deps
+  }, [isSuccess, form])
 
   if (isError) {
     return (
@@ -215,8 +258,7 @@ export const SmtpForm = () => {
     )
   }
 
-  const showFooterMessage =
-    form.formState.isDirty && ((enableSmtp && !isSmtpEnabled(authConfig)) || !enableSmtp)
+  const showEnablingAdmonition = form.formState.isDirty && enableSmtp && !isSmtpEnabled(authConfig)
 
   return (
     <PageSection>
@@ -233,35 +275,26 @@ export const SmtpForm = () => {
                       layout="flex-row-reverse"
                       label="Enable custom SMTP"
                       description={
-                        <p className="max-w-full prose text-sm text-foreground-lighter">
-                          Emails will be sent using your custom SMTP provider. Email rate limits can
-                          be adjusted{' '}
+                        <p className="text-sm text-foreground-lighter">
+                          Send auth emails through your custom SMTP provider.{' '}
                           <InlineLink href={`/project/${projectRef}/auth/rate-limits`}>
-                            here
-                          </InlineLink>
-                          .
+                            Rate limits
+                          </InlineLink>{' '}
+                          apply.
                         </p>
                       }
                     >
                       <FormControl>
                         <Switch
+                          aria-label="Toggle SMTP"
                           checked={field.value}
                           onCheckedChange={field.onChange}
-                          disabled={!canUpdateConfig}
+                          disabled={controlsDisabled}
                         />
                       </FormControl>
                     </FormItemLayout>
                   )}
                 />
-
-                {enableSmtp && !isSmtpEnabled(form.getValues() as any) && (
-                  <Admonition
-                    type="warning"
-                    title="All fields must be filled"
-                    description="Each of the fields below must be filled before custom SMTP can be enabled."
-                    className="bg-warning-200 border-warning-400 mt-4"
-                  />
-                )}
               </CardContent>
 
               {enableSmtp && (
@@ -287,7 +320,7 @@ export const SmtpForm = () => {
                                 <Input
                                   {...field}
                                   placeholder="noreply@yourdomain.com"
-                                  disabled={!canUpdateConfig}
+                                  disabled={controlsDisabled}
                                 />
                               </FormControl>
                             </FormItemLayout>
@@ -306,7 +339,7 @@ export const SmtpForm = () => {
                                 <Input
                                   {...field}
                                   placeholder="Your Name"
-                                  disabled={!canUpdateConfig}
+                                  disabled={controlsDisabled}
                                 />
                               </FormControl>
                             </FormItemLayout>
@@ -337,14 +370,14 @@ export const SmtpForm = () => {
                                 <Input
                                   {...field}
                                   placeholder="your.smtp.host.com"
-                                  disabled={!canUpdateConfig}
+                                  disabled={controlsDisabled}
                                 />
                               </FormControl>
                             </FormItemLayout>
                           )}
                         />
 
-                        {form.watch('SMTP_HOST')?.endsWith('.gmail.com') && (
+                        {smtpHost?.endsWith('.gmail.com') && (
                           <Admonition
                             type="warning"
                             title="Check your SMTP provider"
@@ -377,33 +410,8 @@ export const SmtpForm = () => {
                                   value={field.value}
                                   onChange={(e) => field.onChange(e.target.value)}
                                   placeholder="587"
-                                  disabled={!canUpdateConfig}
+                                  disabled={controlsDisabled}
                                 />
-                              </FormControl>
-                            </FormItemLayout>
-                          )}
-                        />
-
-                        <FormField
-                          control={form.control}
-                          name="SMTP_MAX_FREQUENCY"
-                          render={({ field }) => (
-                            <FormItemLayout
-                              label="Minimum interval per user"
-                              description="The minimum time in seconds between emails before another email can be sent to the same user."
-                            >
-                              <FormControl>
-                                <InputGroup>
-                                  <FormInputGroupInput
-                                    type="number"
-                                    value={field.value}
-                                    onChange={(e) => field.onChange(e.target.value)}
-                                    disabled={!canUpdateConfig}
-                                  />
-                                  <InputGroupAddon align="inline-end">
-                                    <InputGroupText>seconds</InputGroupText>
-                                  </InputGroupAddon>
-                                </InputGroup>
                               </FormControl>
                             </FormItemLayout>
                           )}
@@ -421,7 +429,7 @@ export const SmtpForm = () => {
                                 <Input
                                   {...field}
                                   placeholder="SMTP Username"
-                                  disabled={!canUpdateConfig}
+                                  disabled={controlsDisabled}
                                 />
                               </FormControl>
                             </FormItemLayout>
@@ -434,10 +442,28 @@ export const SmtpForm = () => {
                           render={({ field }) => (
                             <FormItemLayout
                               label="Password"
-                              description="Password for your SMTP server. For security reasons, this password cannot be viewed once saved."
+                              description={
+                                isSmtpEnabled(authConfig)
+                                  ? 'Stored password is hidden. Enter a new password to replace it.'
+                                  : 'Password for your SMTP server.'
+                              }
                             >
                               <FormControl>
-                                <PasswordInput {...field} reveal copy disabled={!canUpdateConfig} />
+                                <Input
+                                  {...field}
+                                  type="password"
+                                  autoComplete="new-password"
+                                  data-1p-ignore
+                                  data-lpignore="true"
+                                  data-form-type="other"
+                                  data-bwignore
+                                  placeholder={
+                                    isSmtpEnabled(authConfig)
+                                      ? STORED_SECRET_PLACEHOLDER
+                                      : undefined
+                                  }
+                                  disabled={controlsDisabled}
+                                />
                               </FormControl>
                             </FormItemLayout>
                           )}
@@ -448,38 +474,38 @@ export const SmtpForm = () => {
                 </>
               )}
 
-              <CardFooter
-                className={cn(showFooterMessage ? 'justify-between' : 'justify-end', 'gap-x-2')}
-              >
-                {showFooterMessage &&
-                  (enableSmtp ? (
-                    <p className="text-sm text-foreground-light">
-                      Rate limit for sending emails will be increased to 30 and{' '}
+              {showEnablingAdmonition && (
+                <Admonition
+                  type="default"
+                  className="rounded-none border-x-0 border-t-0"
+                  description={
+                    <>
+                      The email rate limit will be increased to 30 emails per hour after enabling
+                      custom SMTP. It can be{' '}
                       <InlineLink href={`/project/${projectRef}/auth/rate-limits`}>
-                        can be adjusted
+                        adjusted further
                       </InlineLink>{' '}
-                      after enabling custom SMTP
-                    </p>
-                  ) : (
-                    <p className="text-sm text-foreground-light">
-                      Rate limit for sending emails will be reduced to 2 after disabling custom SMTP
-                    </p>
-                  ))}
+                      at any time.
+                    </>
+                  }
+                />
+              )}
+
+              <CardFooter className="justify-end gap-x-2">
                 <div className="flex items-center gap-x-2">
                   {isDirty && (
                     <Button
-                      type="default"
+                      disabled={isUpdatingConfig}
                       onClick={() => {
                         form.reset()
-                        setEnableSmtp(isSmtpEnabled(authConfig))
                       }}
                     >
                       Cancel
                     </Button>
                   )}
                   <Button
-                    type="primary"
-                    htmlType="submit"
+                    variant="primary"
+                    type="submit"
                     loading={isUpdatingConfig}
                     disabled={!canUpdateConfig || !isDirty}
                   >
@@ -491,6 +517,12 @@ export const SmtpForm = () => {
           </form>
         </Form>
       </PageSectionContent>
+      <SmtpDisableConfirmationDialog
+        open={showDisableConfirmation}
+        onOpenChange={setShowDisableConfirmation}
+        onConfirm={handleConfirmDisable}
+        blockEditingOnReset={blockEditingOnReset}
+      />
     </PageSection>
   )
 }

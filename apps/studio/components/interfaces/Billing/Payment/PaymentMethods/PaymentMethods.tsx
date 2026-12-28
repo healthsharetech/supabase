@@ -1,10 +1,19 @@
-import { PermissionAction, SupportCategories } from '@supabase/shared-types/out/constants'
+import { SupportCategories } from '@supabase/shared-types/out/constants'
 import { useParams } from 'common'
-import { CreditCardIcon, ExternalLink, Plus } from 'lucide-react'
+import { CreditCardIcon, ExternalLinkIcon, PlusIcon } from 'lucide-react'
 import { useState } from 'react'
+import { useInView } from 'react-intersection-observer'
 import { toast } from 'sonner'
-import { Button } from 'ui'
-import { Admonition } from 'ui-patterns/admonition'
+import { Button, Card, CardContent, CardFooter } from 'ui'
+import { Admonition } from 'ui-patterns/Admonition'
+import {
+  PageSection,
+  PageSectionContent,
+  PageSectionDescription,
+  PageSectionMeta,
+  PageSectionSummary,
+  PageSectionTitle,
+} from 'ui-patterns/PageSection'
 import { ShimmeringLoader } from 'ui-patterns/ShimmeringLoader'
 
 import ChangePaymentMethodModal from './ChangePaymentMethodModal'
@@ -12,20 +21,13 @@ import CreditCard from './CreditCard'
 import DeletePaymentMethodModal from './DeletePaymentMethodModal'
 import AddNewPaymentMethodModal from '@/components/interfaces/Billing/Payment/AddNewPaymentMethodModal'
 import { SupportLink } from '@/components/interfaces/Support/SupportLink'
-import {
-  ScaffoldSection,
-  ScaffoldSectionContent,
-  ScaffoldSectionDetail,
-} from '@/components/layouts/Scaffold'
-import AlertError from '@/components/ui/AlertError'
-import { FormPanel } from '@/components/ui/Forms/FormPanel'
-import { FormSection, FormSectionContent } from '@/components/ui/Forms/FormSection'
-import NoPermission from '@/components/ui/NoPermission'
+import { AlertError } from '@/components/ui/AlertError'
+import { NoPermission } from '@/components/ui/NoPermission'
 import PartnerManagedResource from '@/components/ui/PartnerManagedResource'
 import { isPartnerBillingOrganization } from '@/data/organizations/managed-by-utils'
 import { useOrganizationPaymentMethodsQuery } from '@/data/organizations/organization-payment-methods-query'
 import { useOrgSubscriptionQuery } from '@/data/subscriptions/org-subscription-query'
-import { useAsyncCheckPermissions } from '@/hooks/misc/useCheckPermissions'
+import { FGA_PERMISSIONS, useAsyncCheckPermissionsV2 } from '@/hooks/misc/useCheckPermissionsV2'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
 import { MANAGED_BY } from '@/lib/constants/infrastructure'
 import { getURL } from '@/lib/helpers'
@@ -37,22 +39,21 @@ const PaymentMethods = () => {
   const [selectedMethodToDelete, setSelectedMethodToDelete] = useState<any>()
   const [showAddPaymentMethodModal, setShowAddPaymentMethodModal] = useState(false)
 
-  const { data: subscription } = useOrgSubscriptionQuery({ orgSlug: slug })
+  const { ref, inView } = useInView({ triggerOnce: true })
+  const { data: subscription } = useOrgSubscriptionQuery({ orgSlug: slug }, { enabled: inView })
   const {
     data: paymentMethods,
     error,
     isPending: isLoading,
     isError,
     isSuccess,
-  } = useOrganizationPaymentMethodsQuery({ slug })
+  } = useOrganizationPaymentMethodsQuery({ slug }, { enabled: inView })
 
-  const { can: canReadPaymentMethods, isSuccess: isPermissionsLoaded } = useAsyncCheckPermissions(
-    PermissionAction.BILLING_READ,
-    'stripe.payment_methods'
+  const { can: canReadPaymentMethods, isSuccess: isPermissionsLoaded } = useAsyncCheckPermissionsV2(
+    FGA_PERMISSIONS.ORGANIZATION.BILLING_READ
   )
-  const { can: canUpdatePaymentMethods } = useAsyncCheckPermissions(
-    PermissionAction.BILLING_WRITE,
-    'stripe.payment_methods'
+  const { can: canUpdatePaymentMethods } = useAsyncCheckPermissionsV2(
+    FGA_PERMISSIONS.ORGANIZATION.BILLING_WRITE
   )
   const isPartnerBilledOrganization = isPartnerBillingOrganization(
     selectedOrganization?.billing_partner
@@ -61,18 +62,18 @@ const PaymentMethods = () => {
     selectedOrganization?.managed_by === MANAGED_BY.STRIPE_PROJECTS
   return (
     <>
-      <ScaffoldSection>
-        <ScaffoldSectionDetail>
-          <div className="sticky space-y-2 top-12">
-            <p className="text-foreground text-base m-0">Payment Methods</p>
-            <p className="text-sm text-foreground-light mb-2 pr-4 m-0">
+      <PageSection ref={ref} orientation="horizontal" className="pb-12">
+        <PageSectionMeta>
+          <PageSectionSummary>
+            <PageSectionTitle>Payment Methods</PageSectionTitle>
+            <PageSectionDescription>
               {isStripeManagedOrganization
                 ? 'Billing for this organisation is handled through Stripe Projects.'
                 : 'Payments for your subscription are made using the default card.'}
-            </p>
-          </div>
-        </ScaffoldSectionDetail>
-        <ScaffoldSectionContent>
+            </PageSectionDescription>
+          </PageSectionSummary>
+        </PageSectionMeta>
+        <PageSectionContent className="flex flex-col gap-6">
           {selectedOrganization && isPartnerBilledOrganization ? (
             <PartnerManagedResource
               managedBy={selectedOrganization?.managed_by}
@@ -114,8 +115,7 @@ const PaymentMethods = () => {
                           <Button
                             asChild
                             key="stripe-projects-billing-docs"
-                            type="default"
-                            iconRight={<ExternalLink size={14} />}
+                            iconRight={<ExternalLinkIcon size={14} />}
                           >
                             <a
                               href="https://docs.stripe.com/projects#manage-billing"
@@ -126,7 +126,7 @@ const PaymentMethods = () => {
                             </a>
                           </Button>
                         ) : (
-                          <Button asChild key="payment-method-support" type="default">
+                          <Button asChild key="payment-method-support">
                             <SupportLink
                               queryParams={{
                                 category: SupportCategories.BILLING,
@@ -140,61 +140,55 @@ const PaymentMethods = () => {
                       }
                     />
                   )}
-                  <FormPanel
-                    footer={
-                      !isStripeManagedOrganization ? (
-                        <div className="flex items-center justify-between py-4 px-8">
-                          {!canUpdatePaymentMethods ? (
-                            <p className="text-sm text-foreground-light">
-                              You need additional permissions to manage payment methods
-                            </p>
-                          ) : (
-                            <div />
-                          )}
-                          <Button
-                            type="default"
-                            icon={<Plus />}
-                            disabled={!canUpdatePaymentMethods}
-                            onClick={() => setShowAddPaymentMethodModal(true)}
-                          >
-                            Add new card
-                          </Button>
+                  <Card>
+                    <CardContent>
+                      {(paymentMethods?.data?.length ?? 0) === 0 ? (
+                        <div className="flex items-center gap-2 opacity-50">
+                          <CreditCardIcon size={16} strokeWidth={1.5} />
+                          <p className="text-sm">No payment methods</p>
                         </div>
-                      ) : undefined
-                    }
-                  >
-                    <FormSection>
-                      <FormSectionContent fullWidth loading={false}>
-                        {(paymentMethods?.data?.length ?? 0) === 0 ? (
-                          <div className="flex items-center gap-2 opacity-50">
-                            <CreditCardIcon size={16} strokeWidth={1.5} />
-                            <p className="text-sm">No payment methods</p>
-                          </div>
+                      ) : (
+                        <div className="flex flex-col gap-y-3">
+                          {paymentMethods?.data?.map((paymentMethod) => (
+                            <CreditCard
+                              key={paymentMethod.id}
+                              paymentMethod={paymentMethod}
+                              canUpdatePaymentMethods={canUpdatePaymentMethods}
+                              paymentMethodType={subscription?.payment_method_type}
+                              setSelectedMethodForUse={setSelectedMethodForUse}
+                              setSelectedMethodToDelete={setSelectedMethodToDelete}
+                              paymentMethodCount={paymentMethods?.data.length ?? 0}
+                              subscriptionPlan={subscription?.plan.id}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </CardContent>
+                    {!isStripeManagedOrganization && (
+                      <CardFooter className="justify-between">
+                        {!canUpdatePaymentMethods ? (
+                          <p className="text-sm text-foreground-light">
+                            You need additional permissions to manage payment methods
+                          </p>
                         ) : (
-                          <div className="space-y-3">
-                            {paymentMethods?.data?.map((paymentMethod) => (
-                              <CreditCard
-                                key={paymentMethod.id}
-                                paymentMethod={paymentMethod}
-                                canUpdatePaymentMethods={canUpdatePaymentMethods}
-                                paymentMethodType={subscription?.payment_method_type}
-                                setSelectedMethodForUse={setSelectedMethodForUse}
-                                setSelectedMethodToDelete={setSelectedMethodToDelete}
-                                paymentMethodCount={paymentMethods?.data.length ?? 0}
-                                subscriptionPlan={subscription?.plan.id}
-                              />
-                            ))}
-                          </div>
+                          <div />
                         )}
-                      </FormSectionContent>
-                    </FormSection>
-                  </FormPanel>
+                        <Button
+                          icon={<PlusIcon />}
+                          disabled={!canUpdatePaymentMethods}
+                          onClick={() => setShowAddPaymentMethodModal(true)}
+                        >
+                          Add new card
+                        </Button>
+                      </CardFooter>
+                    )}
+                  </Card>
                 </>
               )}
             </>
           )}
-        </ScaffoldSectionContent>
-      </ScaffoldSection>
+        </PageSectionContent>
+      </PageSection>
 
       <AddNewPaymentMethodModal
         visible={showAddPaymentMethodModal}

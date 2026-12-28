@@ -6,15 +6,17 @@
   "types": "./index.ts",
   "scripts": {
     "preinstall": "npx only-allow pnpm",
-    "clean": "rimraf node_modules .turbo tsconfig.tsbuildinfo",
+    "clean": "rimraf .turbo tsconfig.tsbuildinfo",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "tsconfig": "workspace:"
+    "tsconfig": "workspace:",
+    "typescript": "catalog:"
   },
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "@supabase/shared-types": "0.1.102",
     "zod": "catalog:"
   }
 }

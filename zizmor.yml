@@ -1,0 +1,6 @@
+rules:
+  dangerous-triggers:
+    ignore:
+      - 'docs-master-alert.yml'
+      - 'kb-master-alert.yml'
+      - 'studio-master-alert.yml'

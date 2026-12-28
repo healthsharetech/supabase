@@ -6,7 +6,7 @@ import { AWS_REGIONS, AWS_REGIONS_KEYS } from 'shared-data'
 import {
   AVAILABLE_REPLICA_REGIONS,
   AWS_REGIONS_COORDINATES,
-  NODE_ROW_HEIGHT,
+  NODE_HEIGHT_FALLBACKS,
   NODE_SEP,
   NODE_WIDTH,
   ReplicaNodeData,
@@ -17,19 +17,18 @@ import type { Database } from '@/data/read-replicas/replicas-query'
 // [Joshen] Just FYI the nodes generation assumes each project only has one load balancer
 // Will need to change if this eventually becomes otherwise
 
-export const generateNodes = ({
+export const generateNodesAndEdges = ({
   primary,
   replicas,
   loadBalancers,
-  onSelectRestartReplica,
-  onSelectDropReplica,
+  computeSize,
 }: {
   primary: Database
-  replicas: Database[]
-  loadBalancers: LoadBalancer[]
-  onSelectRestartReplica: (database: Database) => void
-  onSelectDropReplica: (database: Database) => void
-}): Node[] => {
+  replicas: readonly Database[]
+  loadBalancers: readonly LoadBalancer[]
+  /** Abstract size label (e.g. "Small") — replicas always match the primary's compute size */
+  computeSize?: string
+}): { nodes: Node[]; edges: Edge[] } => {
   const position = { x: 0, y: 0 }
   const regions = groupBy(replicas, (d) => {
     const region = AVAILABLE_REPLICA_REGIONS.find((region) => d.region.includes(region.region))
@@ -78,13 +77,10 @@ export const generateNodes = ({
     type: 'PRIMARY',
     data: {
       id: primary.identifier,
-      region:
-        primary.cloud_provider === 'FLY'
-          ? { name: 'Singapore (sin)', key: 'SOUTHEAST_ASIA' }
-          : (primaryRegion ?? { name: primary.region }),
+      region: primaryRegion ?? { name: primary.region },
       provider: primary.cloud_provider,
       inserted_at: primary.inserted_at,
-      computeSize: primary.size,
+      computeSize,
       status: primary.status,
       numReplicas: replicas.length,
       numRegions: Object.keys(regions).length,
@@ -92,46 +88,74 @@ export const generateNodes = ({
     },
   }
 
-  const replicaNodes: Node[] = replicas
-    .sort((a, b) => (a.region > b.region ? 1 : -1))
-    .map((database) => {
-      const region = AVAILABLE_REPLICA_REGIONS.find((region) =>
-        database.region.includes(region.region)
-      )
-
-      return {
-        position,
-        id: database.identifier,
-        type: 'READ_REPLICA',
-        data: {
-          id: database.identifier,
-          region,
-          provider: database.cloud_provider,
-          inserted_at: database.inserted_at,
-          computeSize: database.size,
-          status: database.status,
-          onSelectRestartReplica: () => onSelectRestartReplica(database),
-          onSelectDropReplica: () => onSelectDropReplica(database),
-        },
-      }
+  const nodes: Node[] = [...(loadBalancerNode ? [loadBalancerNode] : []), primaryNode]
+  const edges: Edge[] = []
+  if (loadBalancerNode) {
+    edges.push({
+      id: `load-balancer-${primary.identifier}`,
+      source: loadBalancerNode.id,
+      target: primary.identifier,
+      type: 'smoothstep',
+      // The line only indicates a relation, so it stays static.
+      className: 'cursor-default!',
     })
+  }
 
-  return [
-    ...(loadBalancerNode !== undefined ? [loadBalancerNode] : []),
-    primaryNode,
-    ...replicaNodes,
-  ]
+  // Dagre uses edge insertion order, so keep it in sync with the region-sorted nodes.
+  const sortedReplicas = [...replicas].sort((a, b) => a.region.localeCompare(b.region))
+  for (const database of sortedReplicas) {
+    const region = AVAILABLE_REPLICA_REGIONS.find((region) =>
+      database.region.includes(region.region)
+    )
+    nodes.push({
+      position,
+      id: database.identifier,
+      type: 'READ_REPLICA',
+      data: {
+        id: database.identifier,
+        region,
+        provider: database.cloud_provider,
+        inserted_at: database.inserted_at,
+        computeSize,
+        status: database.status,
+      },
+    })
+    edges.push({
+      id: `${primary.identifier}-${database.identifier}`,
+      source: primary.identifier,
+      target: database.identifier,
+      type: 'smoothstep',
+      animated: true,
+      className: 'cursor-default!',
+      data: {
+        status: database.status,
+        identifier: database.identifier,
+        connectionString: database.connectionString,
+      },
+    })
+  }
+
+  return { nodes, edges }
 }
 
-export const getDagreGraphLayout = (nodes: Node[], edges: Edge[]) => {
+export const getDagreNodeHeight = (node: Node) => {
+  if (node.measured?.height) return node.measured.height
+  return NODE_HEIGHT_FALLBACKS[node.type ?? ''] ?? 100
+}
+
+export const getDagreGraphLayout = (
+  nodes: Node[],
+  edges: Edge[],
+  { ranksep = 60 }: { ranksep?: number } = {}
+) => {
   const dagreGraph = new dagre.graphlib.Graph()
   dagreGraph.setDefaultEdgeLabel(() => ({}))
-  dagreGraph.setGraph({ rankdir: 'TB', ranksep: 160, nodesep: NODE_SEP })
+  dagreGraph.setGraph({ rankdir: 'TB', ranksep, nodesep: NODE_SEP })
 
   nodes.forEach((node) => {
     dagreGraph.setNode(node.id, {
       width: NODE_WIDTH / 2,
-      height: node.id === 'load-balancer' ? -70 : NODE_ROW_HEIGHT / 2,
+      height: getDagreNodeHeight(node),
     })
   })
 

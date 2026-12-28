@@ -1,11 +1,48 @@
 'use client'
 
-import { useConsentState } from 'common'
-import Link from 'next/link'
-import { PropsWithChildren, useState } from 'react'
-import { Label, Modal, Switch } from 'ui'
+import { useConsentState } from 'common/consent-state'
+import { FrameworkLink } from 'common/framework'
+import { getPrivacyLinkLabel, isUSCountry, readVisitorCountry } from 'common/visitor-country'
+import { createContext, PropsWithChildren, useContext, useEffect, useMemo, useState } from 'react'
+import {
+  Button,
+  cn,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogSection,
+  DialogSectionSeparator,
+  DialogTitle,
+  DialogTrigger,
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldLabel,
+  Switch,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from 'ui'
 
-import { Admonition } from '../admonition'
+import { Admonition } from '../Admonition'
+import { UsPrivacyChoices } from './UsPrivacyChoices'
+
+const VisitorCountryContext = createContext<{
+  country: string | undefined
+  hasReadCountry: boolean
+}>({ country: undefined, hasReadCountry: false })
+
+export const PrivacySettingsLabel = () => {
+  const { country, hasReadCountry } = useContext(VisitorCountryContext)
+
+  // Hidden until the country cookie is read, so US visitors never see the default label flash.
+  return (
+    <span className={hasReadCountry ? undefined : 'invisible'}>{getPrivacyLinkLabel(country)}</span>
+  )
+}
 
 interface PrivacySettingsProps {
   className?: string
@@ -13,153 +50,227 @@ interface PrivacySettingsProps {
 
 export const PrivacySettings = ({
   children,
+  className,
   ...props
 }: PropsWithChildren<PrivacySettingsProps>) => {
   const [isOpen, setIsOpen] = useState(false)
+  const [country, setCountry] = useState<string>()
+  const [hasReadCountry, setHasReadCountry] = useState(false)
+  const isUsVisitor = isUSCountry(country)
   const { categories, updateServices } = useConsentState()
 
-  const [serviceConsentMap, setServiceConsentMap] = useState(() => new Map<string, boolean>())
+  const [categoryChoices, setCategoryChoices] = useState(() => new Map<string, boolean>())
 
-  function handleServicesChange(services: { id: string; status: boolean }[]) {
-    let newServiceConsentMap = new Map(serviceConsentMap)
-    services.forEach((service) => {
-      newServiceConsentMap.set(service.id, service.status)
+  const categorySettings = useMemo(() => {
+    if (!categories) return []
+    return categories.map((category) => {
+      const savedChecked = category.services.every((service) => service.consent.status)
+      const choice = categoryChoices.get(category.slug)
+      const checked = choice ?? savedChecked
+      const hasChanged =
+        choice !== undefined &&
+        category.services.some((service) => service.consent.status !== choice)
+      return { category, checked, hasChanged }
     })
-    setServiceConsentMap(newServiceConsentMap)
+  }, [categories, categoryChoices])
+  const displayedCategorySettings = useMemo(
+    () => [...categorySettings].reverse(),
+    [categorySettings]
+  )
+  const servicesToSave = categorySettings
+    .filter(({ category, hasChanged }) => !category.isEssential && hasChanged)
+    .flatMap(({ category, checked }) =>
+      category.services.map((service) => ({ serviceId: service.id, status: checked }))
+    )
+
+  const readCountry = () => {
+    setCountry(readVisitorCountry(document.cookie))
+    setHasReadCountry(true)
   }
 
-  const handleConfirmPreferences = () => {
-    const services = Array.from(serviceConsentMap.entries()).map(([id, status]) => ({
-      serviceId: id,
-      status,
-    }))
+  useEffect(() => {
+    readCountry()
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') readCountry()
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }, [])
+
+  const handleOpenChange = (open: boolean) => {
+    if (open) {
+      readCountry()
+    } else {
+      setCategoryChoices(new Map())
+    }
+    setIsOpen(open)
+  }
+
+  const closeDialog = () => handleOpenChange(false)
+
+  const handleSavePreferences = () => {
+    updateServices(servicesToSave)
+    closeDialog()
+  }
+
+  const handleSaveUsChoices = (isAllowed: boolean) => {
+    const services = (categories ?? [])
+      .filter((category) => !category.isEssential)
+      .flatMap((category) =>
+        category.services.map((service) => ({ serviceId: service.id, status: isAllowed }))
+      )
     updateServices(services)
 
-    setIsOpen(false)
-  }
-
-  const handleCancel = () => {
-    setIsOpen(false)
+    closeDialog()
   }
 
   return (
-    <>
-      <button {...props} onClick={() => setIsOpen(true)}>
-        {children}
-      </button>
-
-      <Modal
-        closable
-        visible={isOpen}
-        alignFooter="right"
-        onCancel={handleCancel}
-        onConfirm={handleConfirmPreferences}
-        header="Privacy Settings"
-        onInteractOutside={(e) => {
-          // Only hide menu when clicking outside, not focusing outside
-          // Prevents Firefox dropdown issue that immediately closes menu after opening
-          if (e.type === 'dismissableLayer.pointerDownOutside') {
-            setIsOpen(!isOpen)
-          }
-        }}
-        className="max-w-[calc(100vw-4rem)]"
-        size="medium"
-      >
-        <div className="divide-y divide-border">
-          {categories === null ? (
-            <Modal.Content>
-              <Admonition
-                type="warning"
-                title="Unable to Load Privacy Settings"
-                description={
-                  <>
-                    We couldn't load the privacy settings due to an ad blocker or network error.
-                    Please disable any ad blockers and try again. If the problem persists, please{' '}
-                    <Link href="https://supabase.com/dashboard/support/new" className="underline">
-                      contact support
-                    </Link>
-                    .
-                  </>
-                }
-              />
-            </Modal.Content>
-          ) : (
-            [...categories]
-              .reverse()
-              .map((category) => (
-                <Category
-                  key={category.slug}
-                  category={category}
-                  handleServicesChange={handleServicesChange}
-                />
-              ))
+    <Dialog open={isOpen} onOpenChange={handleOpenChange}>
+      <DialogTrigger asChild>
+        <button
+          {...props}
+          className={cn('cursor-pointer', className)}
+          onClick={() => handleOpenChange(true)}
+        >
+          <VisitorCountryContext.Provider value={{ country, hasReadCountry }}>
+            {children}
+          </VisitorCountryContext.Provider>
+        </button>
+      </DialogTrigger>
+      <DialogContent size="medium">
+        <DialogHeader>
+          <DialogTitle>{isUsVisitor ? 'Your privacy choices' : 'Privacy settings'}</DialogTitle>
+          {!isUsVisitor && (
+            <DialogDescription className="sr-only">
+              Choose which optional services can use cookies.
+            </DialogDescription>
           )}
-        </div>
-      </Modal>
-    </>
+        </DialogHeader>
+        <DialogSectionSeparator />
+        {isUsVisitor ? (
+          <UsPrivacyChoices
+            categories={categories}
+            onSave={handleSaveUsChoices}
+            onCancel={closeDialog}
+          />
+        ) : (
+          <>
+            <DialogSection>
+              <div className="divide-y divide-border">
+                {categories === null ? (
+                  <Admonition
+                    type="warning"
+                    title="Unable to load privacy settings"
+                    description={
+                      <>
+                        We couldn’t load the privacy settings due to an ad blocker or network error.
+                        Please disable any ad blockers and try again. If the problem persists,
+                        please{' '}
+                        <a href="https://supabase.com/dashboard/support/new" className="underline">
+                          contact support
+                        </a>
+                        .
+                      </>
+                    }
+                  />
+                ) : (
+                  displayedCategorySettings.map(({ category, checked }) => (
+                    <Category
+                      key={category.slug}
+                      category={category}
+                      checked={checked}
+                      onCheckedChange={(nextChecked) => {
+                        setCategoryChoices((choices) =>
+                          new Map(choices).set(category.slug, nextChecked)
+                        )
+                      }}
+                    />
+                  ))
+                )}
+              </div>
+            </DialogSection>
+            <DialogFooter>
+              <Button size="tiny" onClick={closeDialog}>
+                Cancel
+              </Button>
+              {categories !== null && (
+                <Button
+                  size="tiny"
+                  variant="primary"
+                  disabled={servicesToSave.length === 0}
+                  onClick={handleSavePreferences}
+                >
+                  Save
+                </Button>
+              )}
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   )
 }
 
 function Category({
   category,
-  handleServicesChange,
+  checked,
+  onCheckedChange,
 }: {
   category: {
     slug: string
     label: string
     description: string
     isEssential: boolean
-    services: readonly {
-      id: string
-      consent: {
-        status: boolean
-      }
-    }[]
   }
-  handleServicesChange: (services: { id: string; status: boolean }[]) => void
+  checked: boolean
+  onCheckedChange: (checked: boolean) => void
 }) {
-  const [isChecked, setIsChecked] = useState(() =>
-    category.services.every((service) => service.consent.status)
-  )
-
-  function handleChange() {
-    setIsChecked(!isChecked)
-
-    handleServicesChange(
-      category.services.map((service) => ({
-        id: service.id,
-        status: !isChecked,
-      }))
-    )
-  }
+  const descriptionId = `${category.slug}-description`
+  const essentialReason = 'Required for the site to work.'
 
   return (
-    <Modal.Content key={category.slug}>
-      <div className="flex flex-row items-center justify-between gap-4">
-        <div className="space-y-0.5">
-          <Label className="text-base" htmlFor={category.slug}>
-            {category.label}
-          </Label>
-          <div className="text-sm text-foreground-light" id={`${category.slug}-description`}>
-            {category.description}
-            <br />
-            <Link
-              href="https://supabase.com/privacy#8-cookies-and-similar-technologies-used-on-our-european-services"
-              className="underline"
-            >
-              Learn more
-            </Link>
-          </div>
-        </div>
+    <Field orientation="horizontal" className="py-4 first:pt-0 last:pb-0">
+      <FieldContent className="gap-0.5">
+        <FieldLabel className="text-sm" htmlFor={category.slug}>
+          {category.label}
+        </FieldLabel>
+        <FieldDescription className="text-sm text-foreground-lighter" id={descriptionId}>
+          {category.description}{' '}
+          <FrameworkLink
+            href="https://supabase.com/privacy#8-cookies-and-similar-technologies-used-on-our-european-services"
+            className="focus-ring whitespace-nowrap"
+          >
+            Learn more
+          </FrameworkLink>
+        </FieldDescription>
+      </FieldContent>
+      {category.isEssential ? (
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Switch
+                id={category.slug}
+                checked={checked}
+                readOnly
+                aria-disabled
+                data-disabled=""
+                aria-describedby={`${descriptionId} ${category.slug}-reason`}
+              />
+            </TooltipTrigger>
+            <TooltipContent side="top">{essentialReason}</TooltipContent>
+          </Tooltip>
+          <span className="sr-only" id={`${category.slug}-reason`}>
+            {essentialReason}
+          </span>
+        </TooltipProvider>
+      ) : (
         <Switch
           id={category.slug}
-          checked={isChecked}
-          disabled={category.isEssential}
-          defaultChecked={isChecked}
-          onCheckedChange={handleChange}
-          aria-describedby={`${category.slug}-description`}
+          checked={checked}
+          onCheckedChange={onCheckedChange}
+          aria-describedby={descriptionId}
         />
-      </div>
-    </Modal.Content>
+      )}
+    </Field>
   )
 }

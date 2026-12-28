@@ -9,7 +9,7 @@ This feature is only available on the [Team and Enterprise Plans](/pricing). If 
 
 </Admonition>
 
-<Admonition type="tip">
+<Admonition type="note">
 
 Looking for docs on how to add Single Sign-On support in your Supabase project? Head on over to [Single Sign-On with SAML 2.0 for Projects](/docs/guides/auth/enterprise-sso/auth-sso-saml).
 
@@ -53,7 +53,7 @@ These settings let Supabase use SAML 2.0 properly with your Okta application. Ma
 
 ## Step 5: Fill out attribute statements [#add-attribute-statements]
 
-Attribute Statements allow Supabase to get information about your Okta users on each login.
+Attribute Statements allow Supabase to get information about your Okta users on each sign-in.
 
 **A `email` to `user.email` statement is required.** Other mappings shown below are optional and configurable depending on your Okta setup. If in doubt, replicate the same config as shown. You will use this mapping later in [Step 10](#dashboard-configure-attributes).
 
@@ -120,17 +120,17 @@ If you did not customize your settings you may save some time by clicking the **
 
 ## Step 11: Join organization on signup (optional) [#dashboard-configure-autojoin]
 
-<Admonition type="tip">
+<Admonition type="note">
 
-**Recommended workflow:** Start with auto-join **disabled** to test your SSO configuration. Once SSO login is working correctly, enable auto-join if desired.
+**Recommended workflow:** Start with auto-join **disabled** to test your SSO configuration. Once SSO sign-in is working correctly, enable auto-join if desired.
 
 </Admonition>
 
-By default this setting is disabled, users logging in via SSO will not be added to your organization automatically.
+By default this setting is disabled, users signing in via SSO will not be added to your organization automatically.
 
 ![Auto-join disabled](/docs/img/sso-dashboard-configure-autojoin-disabled.png)
 
-Toggle this on if you want SSO-authenticated users to be **automatically added to your organization** when they log in via SSO. Auto-join applies on **every login**, not just first signup - this makes it safe to test SSO before enabling this feature.
+Toggle this on if you want SSO-authenticated users to be **automatically added to your organization** when they sign in via SSO. Auto-join applies on **every sign-in**, not only on first signup - this makes it safe to test SSO before enabling this feature.
 
 ![Auto-join enable](/docs/img/sso-dashboard-configure-autojoin-enabled.png)
 
@@ -150,7 +150,7 @@ Visit [access-control](/docs/guides/platform/access-control) documentation for d
 
 When you click **Save changes**, your new SSO configuration is applied immediately. From that moment, any user with an email address matching one of your configured domains who visits your organization's sign-in URL will be routed through the SSO flow.
 
-<Admonition type="tip">
+<Admonition type="note">
 
 **Next step: Test your SSO configuration**
 
@@ -169,3 +169,22 @@ Before rolling out SSO to your organization, we strongly recommend thorough test
 **Testing in Okta sandbox:** If your organization has an Okta sandbox environment, consider testing your SSO configuration there first before applying to production.
 
 </Admonition>
+
+## Issue ID-JAGs for MCP clients [#id-jag-issuer]
+
+Okta can issue ID-JAGs for [enterprise-managed authorization for MCP](/docs/guides/platform/sso/enterprise-mcp-authorization) through Okta Cross App Access. Okta issues grants only for members who sign in to the AI tool through Okta. For example, ChatGPT requires members to sign in with Okta SAML SSO.
+
+To use Okta as the issuer:
+
+1. In Okta, connect your AI tool to Okta by following the AI tool's Okta setup guide. For ChatGPT, link the ChatGPT AI agent to your ChatGPT SAML app as described in OpenAI's [Okta setup guide](https://help.openai.com/articles/20001752).
+2. In Okta Cross App Access, add the Supabase MCP Server as a resource with these values:
+
+   | Setting                     | Value                                                                                                                                                                                                                                                 |
+   | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | Authorization server issuer | `https://api.supabase.com`                                                                                                                                                                                                                            |
+   | Resource identifier         | `https://mcp.supabase.com/mcp`                                                                                                                                                                                                                        |
+   | Scopes                      | `organizations:read`, `projects:read`, `projects:write`, `database:read`, `database:write`, `analytics:read`, `secrets:read`, `edge_functions:read`, `edge_functions:write`, `environment:read`, `environment:write`, `storage:read`, `storage:write` |
+   | Client ID                   | The client ID your AI tool uses to connect to Supabase                                                                                                                                                                                                |
+
+3. In the Supabase Dashboard, follow [Configure your ID-JAG issuer](/docs/guides/platform/sso/enterprise-mcp-authorization#configure-your-id-jag-issuer) and enter your Okta org URL, such as `https://YOUR_OKTA_DOMAIN.okta.com`. Replace `YOUR_OKTA_DOMAIN` with your Okta subdomain.
+4. In your AI tool, finish setup and choose Okta as the identity source. In ChatGPT, this is the **Choose an identity source** step under the Supabase plugin's **Managed authorization** settings.

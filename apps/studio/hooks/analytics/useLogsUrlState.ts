@@ -1,115 +1,121 @@
-import { createParser, useQueryState } from 'nuqs'
+import { useCallback, useMemo } from 'react'
+import { z } from 'zod'
 
-import { Filters } from '@/components/interfaces/Settings/Logs/Logs.types'
+import type { Filters } from '@/components/interfaces/Settings/Logs/Logs.types'
+import { createQueryHooks } from '@/hooks/misc/createQueryHooks'
+import { searchJsonObject, searchString } from '@/lib/search-params'
 
-interface LogsUrlState {
-  search: string
-  timestampStart: string
-  timestampEnd: string
-  selectedLogId: string | null
-  filters: Filters
+const { useQueryStates } = createQueryHooks()
+
+const legacyLogsFiltersField = searchJsonObject(z.record(z.unknown()))
+
+export const legacyLogsSearchShape = {
+  s: searchString(),
+  its: searchString(),
+  ite: searchString(),
+  log: searchString(),
+  f: legacyLogsFiltersField,
+  iso_timestamp_start: searchString(),
+  iso_timestamp_end: searchString(),
 }
 
-const defaultState: LogsUrlState = {
-  search: '',
-  timestampStart: '',
-  timestampEnd: '',
-  selectedLogId: null,
-  filters: {},
+export const legacyLogsSearchSchema = z.object(legacyLogsSearchShape)
+
+export const legacyLogsReplicaSearchSchema = z.object({
+  ...legacyLogsSearchShape,
+  db: searchString(),
+})
+
+const EMPTY_FILTERS: Filters = {}
+
+function readFilters(value: unknown): Filters {
+  if (!value) return EMPTY_FILTERS
+  if (typeof value === 'object' && !Array.isArray(value)) return value as Filters
+  return (legacyLogsFiltersField.parse(value) as Filters | undefined) ?? EMPTY_FILTERS
 }
 
-const stringWithDefault = (defaultValue: string) =>
-  createParser({
-    parse: (v) => v ?? defaultValue,
-    serialize: (v) => v || '',
-  })
-
-const jsonWithDefault = <T>(defaultValue: T) =>
-  createParser({
-    parse: (v) => {
-      if (!v) return defaultValue
-      try {
-        return JSON.parse(v) as T
-      } catch (e) {
-        return defaultValue
-      }
-    },
-    serialize: (v) => {
-      if (!v) return ''
-      try {
-        return JSON.stringify(v)
-      } catch (e) {
-        return ''
-      }
-    },
-  })
+function normalizeFilters(value: Filters | undefined): Filters | undefined {
+  if (!value) return undefined
+  const entries = Object.entries(value).filter(([, v]) => v !== undefined)
+  return entries.length > 0 ? (Object.fromEntries(entries) as Filters) : undefined
+}
 
 export function useLogsUrlState() {
-  const [searchValue, setSearchValue] = useQueryState('s', stringWithDefault(defaultState.search))
-  const [timestampStartValue, setTimestampStartValue] = useQueryState(
-    'its',
-    stringWithDefault(defaultState.timestampStart)
-  )
-  const [timestampEndValue, setTimestampEndValue] = useQueryState(
-    'ite',
-    stringWithDefault(defaultState.timestampEnd)
-  )
-  const [selectedLogIdValue, setSelectedLogIdValue] = useQueryState('log', stringWithDefault(''))
-  const [filtersValue, setFiltersValue] = useQueryState(
-    'f',
-    jsonWithDefault<Filters>(defaultState.filters)
+  const [params, setParams] = useQueryStates(['s', 'its', 'ite', 'log', 'f'])
+  const { s: search = '', its: timestampStart = '', ite: timestampEnd = '' } = params
+  const selectedLogId = params.log || null
+  const filters = useMemo(() => readFilters(params.f), [params.f])
+
+  const setSearch = useCallback(
+    (value: string) => {
+      void setParams({ s: value || undefined })
+    },
+    [setParams]
   )
 
-  // Ensure we never return null values
-  const search = searchValue || defaultState.search
-  const timestampStart = timestampStartValue || defaultState.timestampStart
-  const timestampEnd = timestampEndValue || defaultState.timestampEnd
-  const selectedLogId = selectedLogIdValue || null
-  const filters = filtersValue || defaultState.filters
+  const setTimeRange = useCallback(
+    (start: string, end: string) => {
+      void setParams({
+        its: start || undefined,
+        ite: end || undefined,
+      })
+    },
+    [setParams]
+  )
 
-  const setSearch = (value: string) => {
-    setSearchValue(value || defaultState.search)
-  }
+  const setSelectedLogId = useCallback(
+    (value: string | null) => {
+      void setParams({ log: value || undefined })
+    },
+    [setParams]
+  )
 
-  const setTimeRange = (start: string, end: string) => {
-    setTimestampStartValue(start || defaultState.timestampStart)
-    setTimestampEndValue(end || defaultState.timestampEnd)
-  }
+  const setFilters = useCallback(
+    (value: Filters) => {
+      void setParams({ f: normalizeFilters(value) })
+    },
+    [setParams]
+  )
 
-  const setSelectedLogId = (value: string | null) => {
-    setSelectedLogIdValue(value || '')
-  }
+  const updateFilter = useCallback(
+    (key: string, value: Filters[string]) => {
+      void setParams((prev) => ({
+        f: normalizeFilters({ ...readFilters(prev.f), [key]: value }),
+      }))
+    },
+    [setParams]
+  )
 
-  const setFilters = (value: Filters) => {
-    setFiltersValue(value || defaultState.filters)
-  }
+  const reset = useCallback(() => {
+    void setParams(null)
+  }, [setParams])
 
-  const updateFilter = (key: string, value: any) => {
-    setFilters({ ...filters, [key]: value })
-  }
-
-  const reset = () => {
-    setSearch(defaultState.search)
-    setTimestampStartValue(defaultState.timestampStart)
-    setTimestampEndValue(defaultState.timestampEnd)
-    setSelectedLogIdValue('')
-    setFiltersValue(defaultState.filters)
-  }
-
-  return {
-    // State
-    search,
-    timestampStart,
-    timestampEnd,
-    selectedLogId,
-    filters,
-
-    // Setters
-    setSearch,
-    setTimeRange,
-    setSelectedLogId,
-    setFilters,
-    updateFilter,
-    reset,
-  }
+  return useMemo(
+    () => ({
+      search,
+      timestampStart,
+      timestampEnd,
+      selectedLogId,
+      filters,
+      setSearch,
+      setTimeRange,
+      setSelectedLogId,
+      setFilters,
+      updateFilter,
+      reset,
+    }),
+    [
+      search,
+      timestampStart,
+      timestampEnd,
+      selectedLogId,
+      filters,
+      setSearch,
+      setTimeRange,
+      setSelectedLogId,
+      setFilters,
+      updateFilter,
+      reset,
+    ]
+  )
 }

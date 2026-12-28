@@ -1,15 +1,14 @@
 import { LOCAL_STORAGE_KEYS } from 'common'
-import dynamic from 'next/dynamic'
-import { useRouter } from 'next/router'
-import { parseAsString, useQueryState } from 'nuqs'
-import { useEffect, type PropsWithChildren } from 'react'
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, type PropsWithChildren } from 'react'
 
 import { getSupportLinkQueryParams } from '@/components/ui/HelpPanel/HelpPanel.utils'
-import { useSendEventMutation } from '@/data/telemetry/send-event-mutation'
-import useLatest from '@/hooks/misc/useLatest'
+import { createQueryHooks } from '@/hooks/misc/createQueryHooks'
+import { useOptionalProjectRef } from '@/hooks/misc/routeParams'
+import { useLatest } from '@/hooks/misc/useLatest'
 import { useLocalStorageQuery } from '@/hooks/misc/useLocalStorage'
 import { useSelectedOrganizationQuery } from '@/hooks/misc/useSelectedOrganization'
 import { useSelectedProjectQuery } from '@/hooks/misc/useSelectedProject'
+import { useTrack } from '@/lib/telemetry/track'
 import { SHORTCUT_IDS } from '@/state/shortcuts/registry'
 import { useShortcut } from '@/state/shortcuts/useShortcut'
 import {
@@ -18,17 +17,17 @@ import {
   useSidebarManagerSnapshot,
 } from '@/state/sidebar-manager-state'
 
-const AdvisorPanel = dynamic(() =>
-  import('@/components/ui/AdvisorPanel/AdvisorPanel').then((m) => m.AdvisorPanel)
+const AdvisorPanel = lazy(() =>
+  import('@/components/ui/AdvisorPanel/AdvisorPanel').then((m) => ({ default: m.AdvisorPanel }))
 )
-const AIAssistant = dynamic(() =>
-  import('@/components/ui/AIAssistantPanel/AIAssistant').then((m) => m.AIAssistant)
+const AIAssistant = lazy(() =>
+  import('@/components/ui/AIAssistantPanel/AIAssistant').then((m) => ({ default: m.AIAssistant }))
 )
-const EditorPanel = dynamic(() =>
-  import('@/components/ui/EditorPanel/EditorPanel').then((m) => m.EditorPanel)
+const EditorPanel = lazy(() =>
+  import('@/components/ui/EditorPanel/EditorPanel').then((m) => ({ default: m.EditorPanel }))
 )
-const HelpPanel = dynamic(() =>
-  import('@/components/ui/HelpPanel/HelpPanel').then((m) => m.HelpPanel)
+const HelpPanel = lazy(() =>
+  import('@/components/ui/HelpPanel/HelpPanel').then((m) => ({ default: m.HelpPanel }))
 )
 
 export const SIDEBAR_KEYS = {
@@ -40,35 +39,71 @@ export const SIDEBAR_KEYS = {
 
 export type TYPEOF_SIDEBAR_KEYS = (typeof SIDEBAR_KEYS)[keyof typeof SIDEBAR_KEYS]
 
+export const SIDEBAR_KEY_VALUES = [
+  SIDEBAR_KEYS.AI_ASSISTANT,
+  SIDEBAR_KEYS.EDITOR_PANEL,
+  SIDEBAR_KEYS.ADVISOR_PANEL,
+  SIDEBAR_KEYS.HELP_PANEL,
+] as const
+
+const { useQueryState } = createQueryHooks('__root__')
+
 export const LayoutSidebarProvider = ({ children }: PropsWithChildren) => {
-  const router = useRouter()
+  const ref = useOptionalProjectRef()
   const { data: project } = useSelectedProjectQuery()
   const { data: org } = useSelectedOrganizationQuery()
-  const { mutate: sendEvent } = useSendEventMutation()
+  const track = useTrack()
   const { openSidebar, closeSidebar, activeSidebar } = useSidebarManagerSnapshot()
 
-  const [sidebarURLParam, setSidebarUrlParam] = useQueryState('sidebar', parseAsString)
+  const [sidebarURLParam, setSidebarParam] = useQueryState('sidebar')
+  const sidebarURLParamRef = useLatest(sidebarURLParam)
   const [sidebarLocalStorage, setSidebarLocalStorage, { isSuccess: isLoadedLocalStorage }] =
     useLocalStorageQuery(LOCAL_STORAGE_KEYS.LAST_OPENED_SIDE_BAR(project?.ref ?? ''), '')
 
-  const sidebarURLParamRef = useLatest(sidebarURLParam)
+  const supportLinkQueryParams = getSupportLinkQueryParams(project, org, ref)
+
   const sidebarLocalStorageRef = useLatest(sidebarLocalStorage)
 
-  useRegisterSidebar(SIDEBAR_KEYS.AI_ASSISTANT, () => <AIAssistant />, {}, !!project)
-  useRegisterSidebar(SIDEBAR_KEYS.EDITOR_PANEL, () => <EditorPanel />, {}, !!project)
-  useRegisterSidebar(SIDEBAR_KEYS.ADVISOR_PANEL, () => <AdvisorPanel />, {}, true)
+  useRegisterSidebar(
+    SIDEBAR_KEYS.AI_ASSISTANT,
+    () => (
+      <Suspense fallback={null}>
+        <AIAssistant />
+      </Suspense>
+    ),
+    {},
+    !!project
+  )
+  useRegisterSidebar(
+    SIDEBAR_KEYS.EDITOR_PANEL,
+    () => (
+      <Suspense fallback={null}>
+        <EditorPanel />
+      </Suspense>
+    ),
+    {},
+    !!project
+  )
+  useRegisterSidebar(
+    SIDEBAR_KEYS.ADVISOR_PANEL,
+    () => (
+      <Suspense fallback={null}>
+        <AdvisorPanel />
+      </Suspense>
+    ),
+    {},
+    true
+  )
   useRegisterSidebar(
     SIDEBAR_KEYS.HELP_PANEL,
     () => (
-      <HelpPanel
-        onClose={() => closeSidebar(SIDEBAR_KEYS.HELP_PANEL)}
-        projectRef={project?.ref}
-        supportLinkQueryParams={getSupportLinkQueryParams(
-          project,
-          org,
-          router.query.ref as string | undefined
-        )}
-      />
+      <Suspense fallback={null}>
+        <HelpPanel
+          onClose={() => closeSidebar(SIDEBAR_KEYS.HELP_PANEL)}
+          projectRef={project?.ref}
+          supportLinkQueryParams={supportLinkQueryParams}
+        />
+      </Suspense>
     ),
     {},
     true
@@ -81,52 +116,55 @@ export const LayoutSidebarProvider = ({ children }: PropsWithChildren) => {
     sidebarManagerState.toggleSidebar(SIDEBAR_KEYS.EDITOR_PANEL)
   )
 
-  useEffect(() => {
-    if (!!project) {
-      if (activeSidebar) {
-        // add event tracking
-        sendEvent({
-          action: 'sidebar_opened',
-          properties: {
-            sidebar: activeSidebar.id as (typeof SIDEBAR_KEYS)[keyof typeof SIDEBAR_KEYS],
-          },
-          groups: {
-            project: project?.ref ?? 'Unknown',
-            organization: org?.slug ?? 'Unknown',
-          },
-        })
-        setSidebarLocalStorage(activeSidebar.id)
-      } else {
-        setSidebarLocalStorage('')
-        setSidebarUrlParam(null)
-      }
+  const onSidebarChanged = useEffectEvent(
+    (sidebarId: (typeof SIDEBAR_KEYS)[keyof typeof SIDEBAR_KEYS]) => {
+      track('sidebar_opened', { sidebar: sidebarId })
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  )
+
+  const previousSidebarIdRef = useRef<string | undefined>(undefined)
+
+  useEffect(() => {
+    const previousSidebarId = previousSidebarIdRef.current
+    previousSidebarIdRef.current = activeSidebar?.id
+
+    // unregistering (e.g. project switch) isn't a user close
+    const isClosedByUser =
+      !activeSidebar &&
+      previousSidebarId !== undefined &&
+      previousSidebarId in sidebarManagerState.sidebars
+    if (isClosedByUser && sidebarURLParamRef.current !== undefined) {
+      void setSidebarParam(null)
+    }
+
+    if (!project) {
+      return
+    }
+
+    if (activeSidebar) {
+      onSidebarChanged(activeSidebar.id as (typeof SIDEBAR_KEYS)[keyof typeof SIDEBAR_KEYS])
+      setSidebarLocalStorage(activeSidebar.id)
+      return
+    }
+
+    setSidebarLocalStorage('')
+    // oxlint-disable-next-line react/exhaustive-deps
   }, [activeSidebar])
 
-  // Handle toggling of sidebars on page init
   // Prioritize URL params first, then local storage
   useEffect(() => {
-    if (router.isReady && isLoadedLocalStorage) {
-      if (
-        typeof sidebarURLParamRef.current === 'string' &&
-        Object.values(SIDEBAR_KEYS).includes(
-          sidebarURLParamRef.current as (typeof SIDEBAR_KEYS)[keyof typeof SIDEBAR_KEYS]
-        )
-      ) {
-        console.log('Open sidebar based on URL')
-        openSidebar(sidebarURLParamRef.current)
+    if (isLoadedLocalStorage) {
+      if (sidebarURLParam && SIDEBAR_KEY_VALUES.includes(sidebarURLParam)) {
+        openSidebar(sidebarURLParam)
       } else if (
         !!sidebarLocalStorageRef.current &&
-        Object.values(SIDEBAR_KEYS).includes(
-          sidebarLocalStorageRef.current as (typeof SIDEBAR_KEYS)[keyof typeof SIDEBAR_KEYS]
-        )
+        SIDEBAR_KEY_VALUES.includes(sidebarLocalStorageRef.current as TYPEOF_SIDEBAR_KEYS)
       ) {
         openSidebar(sidebarLocalStorageRef.current)
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [router.isReady, isLoadedLocalStorage])
+    // oxlint-disable-next-line react/exhaustive-deps
+  }, [isLoadedLocalStorage, sidebarURLParam])
 
   return <>{children}</>
 }

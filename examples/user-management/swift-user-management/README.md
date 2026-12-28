@@ -5,14 +5,14 @@ This repo is a quick sample of how you can get started building apps using Swift
 This repo will demonstrate how to:
 
 - Sign users in with Supabase Auth using [magic link](https://supabase.com/docs/reference/dart/auth-signinwithotp)
-- Store and retrieve data with [Supabase database](https://supabase.io/docs/guides/database)
-- Store image files in [Supabase storage](https://supabase.io/docs/guides/storage)
+- Store and retrieve data with [Supabase database](https://supabase.com/docs/guides/database/overview)
+- Store image files in [Supabase storage](https://supabase.com/docs/guides/storage)
 
 ![Supabase User Management example](supabase-swift-demo.png)
 
 ## Getting Started
 
-Run `cp .env.example .env` and fill in [your credentials](https://supabase.io/docs/guides/with-flutter#get-the-api-keys).
+Run `cp .env.example .env` and fill in [your credentials](https://supabase.com/docs/guides/with-flutter#get-the-api-keys).
 
 Run the application in a device or simulator using Xcode.
 
@@ -61,7 +61,7 @@ create policy "Avatar images are publicly accessible."
   on storage.objects for select
   using ( bucket_id = 'avatars' );
 
-create policy "Anyone can upload an avatar."
-  on storage.objects for insert
+create policy "Signed-in users can upload an avatar."
+  on storage.objects for insert to authenticated
   with check ( bucket_id = 'avatars' );
 ```

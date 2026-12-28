@@ -1,42 +1,27 @@
-import { untrustedSql } from '@supabase/pg-meta'
-import dynamic from 'next/dynamic'
-import Link from 'next/link'
 import React, {
   isValidElement,
+  lazy,
   memo,
   ReactNode,
-  useEffect,
+  Suspense,
   useMemo,
-  useRef,
   type ReactElement,
 } from 'react'
-import type { StreamdownProps } from 'streamdown'
-import {
-  Button,
-  cn,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogSection,
-  DialogTitle,
-  DialogTrigger,
-} from 'ui'
+import { cn } from 'ui'
 import { CodeBlock, type CodeBlockLang } from 'ui-patterns/CodeBlock'
 import { markdownComponents } from 'ui-patterns/Markdown'
 
 import { EdgeFunctionBlock } from '../EdgeFunctionBlock/EdgeFunctionBlock'
 import { AssistantSnippetProps } from './AIAssistant.types'
+import { AssistantQueryCell } from './AssistantQueryCell'
 import { CollapsibleCodeBlock } from './CollapsibleCodeBlock'
-import { DisplayBlockRenderer } from './DisplayBlockRenderer'
-import { defaultUrlTransform, wrapPlaceholderUrls } from './Message.utils'
-import { ChartConfig } from '@/components/interfaces/SQLEditor/UtilityPanel/ChartConfig'
+import { Hyperlink, MarkdownImagePlaceholder, useStudioBaseUrl } from './MarkdownSafeComponents'
+import { wrapPlaceholderUrls } from './Message.utils'
+import { blockedHtmlComponents, remarkEscapeRawHtml } from './remarkEscapeRawHtml'
 
-const Streamdown = dynamic<StreamdownProps>(
-  () => import('streamdown').then((mod) => mod.Streamdown),
-  { ssr: false }
-)
+const Streamdown = lazy(() => import('streamdown').then((mod) => ({ default: mod.Streamdown })))
+
+const remarkPlugins = [remarkEscapeRawHtml]
 
 // Streamdown splits ordered lists with complex content (e.g. code blocks) into
 // separate <ol> elements. The `start` attribute preserves semantics for screen
@@ -71,76 +56,16 @@ export const InlineCode = memo(
 )
 InlineCode.displayName = 'InlineCode'
 
-export const Hyperlink = memo(({ href, children }: { href?: string; children?: ReactNode }) => {
-  const isExternalURL = !href?.startsWith('https://supabase.com/dashboard')
-  const safeUrl = defaultUrlTransform(href ?? '')
-  const isSafeUrl = safeUrl.length > 0
-
-  if (!isSafeUrl) {
-    return <span className="text-foreground">{children}</span>
-  }
-
-  return (
-    <Dialog>
-      <DialogTrigger asChild>
-        <span
-          className={cn(
-            'm-0! text-foreground cursor-pointer transition',
-            'underline underline-offset-2 decoration-foreground-muted hover:decoration-foreground-lighter'
-          )}
-        >
-          {children}
-        </span>
-      </DialogTrigger>
-      <DialogContent size="small">
-        <DialogHeader className="border-b">
-          <DialogTitle>Verify the link before navigating</DialogTitle>
-        </DialogHeader>
-
-        <DialogSection className="flex flex-col">
-          <p className="text-sm text-foreground-light">
-            This link will take you to the following URL:
-          </p>
-          <p className="text-sm text-foreground">{safeUrl}</p>
-          <p className="text-sm text-foreground-light mt-2">Are you sure you want to head there?</p>
-        </DialogSection>
-
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button type="default" className="opacity-100">
-              Cancel
-            </Button>
-          </DialogClose>
-          <DialogClose asChild>
-            <Button asChild type="primary" className="opacity-100">
-              {isExternalURL ? (
-                <a href={safeUrl} target="_blank" rel="noreferrer noopener">
-                  Head to link
-                </a>
-              ) : (
-                <Link href={safeUrl}>Head to link</Link>
-              )}
-            </Button>
-          </DialogClose>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-})
-Hyperlink.displayName = 'Hyperlink'
-
 const baseMarkdownComponents = {
   ol: OrderedList,
   li: ListItem,
   h3: Heading3,
   code: InlineCode,
   a: Hyperlink,
-  img: ({ src }: React.JSX.IntrinsicElements['img']) => (
-    <span className="text-foreground-light font-mono">[Image: {src?.toString()}]</span>
-  ),
+  img: MarkdownImagePlaceholder,
 }
 
-export function MessageMarkdown({
+export const MessageMarkdown = memo(function MessageMarkdown({
   id,
   isLoading,
   readOnly,
@@ -153,6 +78,7 @@ export function MessageMarkdown({
   className?: string
   children: ReactNode
 }) {
+  const studioBaseUrl = useStudioBaseUrl()
   const markdownSource = useMemo(() => {
     if (typeof children === 'string') {
       return wrapPlaceholderUrls(children)
@@ -169,6 +95,7 @@ export function MessageMarkdown({
     () => ({
       ...markdownComponents,
       ...baseMarkdownComponents,
+      ...blockedHtmlComponents,
       pre: (props: React.JSX.IntrinsicElements['pre']) => (
         <MarkdownPre id={id} isLoading={isLoading} readOnly={readOnly}>
           {props.children}
@@ -179,16 +106,24 @@ export function MessageMarkdown({
   )
 
   return (
-    <Streamdown className={className} components={allMarkdownComponents}>
-      {markdownSource}
-    </Streamdown>
+    <Suspense fallback={null}>
+      <Streamdown
+        className={className}
+        components={allMarkdownComponents}
+        remarkPlugins={remarkPlugins}
+        // Without an origin, Streamdown replaces relative links with blocked text.
+        defaultOrigin={studioBaseUrl}
+      >
+        {markdownSource}
+      </Streamdown>
+    </Suspense>
   )
-}
+})
 
 export const MarkdownPre = ({
   children,
   id,
-  isLoading: _isLoading,
+  isLoading,
   readOnly,
 }: {
   children: any
@@ -196,15 +131,6 @@ export const MarkdownPre = ({
   isLoading: boolean
   readOnly?: boolean
 }) => {
-  // [Joshen] Using a ref as this data doesn't need to trigger a re-render
-  const chartConfig = useRef<ChartConfig>({
-    view: 'table',
-    type: 'bar',
-    xKey: '',
-    yKey: '',
-    cumulative: false,
-  })
-
   const childArray = Array.isArray(children) ? children : [children]
   const codeElement = childArray.find(
     (child): child is ReactElement<{ className?: string; children: ReactNode }> =>
@@ -231,22 +157,12 @@ export const MarkdownPre = ({
 
   const { xAxis, yAxis } = snippetProps
   const snippetId = snippetProps.id
-  const title = snippetProps.title || (language === 'edge' ? 'Edge Function' : 'SQL Query')
+  const title = snippetProps.title || (language === 'edge' ? 'Edge Function' : 'SQL query')
   const isChart = snippetProps.isChart === 'true'
   // Strip props from the content for both SQL and edge functions
   const cleanContent = rawContent.replace(/(?:--|\/\/)\s*props:\s*\{[^}]+\}/, '').trim()
 
   const toolCallId = String(snippetId ?? id)
-
-  useEffect(() => {
-    chartConfig.current = {
-      ...chartConfig.current,
-      view: isChart ? 'chart' : 'table',
-      xKey: xAxis ?? '',
-      yKey: yAxis ?? '',
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snippetProps])
 
   if (!codeElement) {
     return <pre className="w-auto overflow-x-auto not-prose my-4">{children}</pre>
@@ -265,22 +181,14 @@ export const MarkdownPre = ({
         readOnly ? (
           <CollapsibleCodeBlock value={cleanContent} language="sql" hideLineNumbers />
         ) : (
-          <DisplayBlockRenderer
-            messageId={id}
-            toolCallId={toolCallId}
-            initialArgs={{
-              sql: untrustedSql(cleanContent),
-              label: title,
-              isWriteQuery: false,
-              view: isChart ? 'chart' : 'table',
-              xAxis: xAxis ?? '',
-              yAxis: yAxis ?? '',
-            }}
-            onError={() => {}}
-            showConfirmFooter={false}
-            onChartConfigChange={(config) => {
-              chartConfig.current = { ...config }
-            }}
+          <AssistantQueryCell
+            id={toolCallId}
+            sql={cleanContent}
+            title={title}
+            view={isChart ? 'chart' : 'table'}
+            xAxis={xAxis}
+            yAxis={yAxis}
+            isStreaming={isLoading}
           />
         )
       ) : (

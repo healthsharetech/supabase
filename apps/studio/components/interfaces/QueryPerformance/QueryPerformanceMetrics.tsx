@@ -1,19 +1,15 @@
-import { Info } from 'lucide-react'
-import { parseAsJson, useQueryStates } from 'nuqs'
+import { InfoIcon } from 'lucide-react'
 import React, { useMemo } from 'react'
 import { cn, Skeleton, Tooltip, TooltipContent, TooltipTrigger } from 'ui'
 
 import { useQueryPerformanceQuery } from './useQueryPerformanceQuery'
-import { NumericFilter } from '@/components/interfaces/Reports/v2/ReportsNumericFilter'
+import { createQueryHooks } from '@/hooks/misc/createQueryHooks'
+
+const { useSetQueryState } = createQueryHooks('/project/$ref/observability/query-performance')
 
 export const QueryPerformanceMetrics = () => {
   const { data: queryMetrics, isLoading } = useQueryPerformanceQuery({ preset: 'queryMetrics' })
-
-  const [, setSearchParams] = useQueryStates({
-    totalTimeFilter: parseAsJson<NumericFilter | null>((value) =>
-      value === null || value === undefined ? null : (value as NumericFilter)
-    ),
-  })
+  const setTotalTimeFilter = useSetQueryState('totalTimeFilter')
 
   const stats = useMemo(() => {
     const slowQueriesTitle = queryMetrics?.[0]?.slow_queries === 1 ? 'Slow Query' : 'Slow Queries'
@@ -24,12 +20,7 @@ export const QueryPerformanceMetrics = () => {
         title: slowQueriesTitle,
         value: slowQueriesValue,
         onClick: () => {
-          setSearchParams({
-            totalTimeFilter: {
-              operator: '>',
-              value: 1000,
-            } as NumericFilter,
-          })
+          void setTotalTimeFilter({ operator: '>', value: 1000 })
         },
       },
       {
@@ -45,7 +36,7 @@ export const QueryPerformanceMetrics = () => {
           'Average number of rows returned per query execution. Helps identify queries that return too much or too little data.',
       },
     ]
-  }, [queryMetrics, setSearchParams])
+  }, [queryMetrics, setTotalTimeFilter])
 
   return (
     <section className="px-6 pt-2 pb-4 flex flex-wrap gap-x-6 gap-y-2 w-full">
@@ -69,13 +60,14 @@ export const QueryPerformanceMetrics = () => {
                       <TooltipTrigger asChild>
                         <button
                           type="button"
+                          tabIndex={0}
                           aria-label="How are slow queries calculated?"
-                          className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-surface-200 text-foreground-lighter transition-colors hover:bg-surface-300 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-foreground-lighter"
+                          className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-surface-200 text-foreground-lighter transition-colors hover:bg-surface-300 hover:text-foreground focus-ring"
                           onClick={(e) => {
                             e.stopPropagation()
                           }}
                         >
-                          <Info size={12} />
+                          <InfoIcon size={12} />
                         </button>
                       </TooltipTrigger>
                       <TooltipContent side="top" align="start" className="max-w-xs text-xs">
@@ -89,13 +81,14 @@ export const QueryPerformanceMetrics = () => {
                       <TooltipTrigger asChild>
                         <button
                           type="button"
+                          tabIndex={0}
                           aria-label={`What is ${card.title}?`}
-                          className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-surface-200 text-foreground-lighter transition-colors hover:bg-surface-300 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-foreground-lighter"
+                          className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-surface-200 text-foreground-lighter transition-colors hover:bg-surface-300 hover:text-foreground focus-ring"
                           onClick={(e) => {
                             e.stopPropagation()
                           }}
                         >
-                          <Info size={12} />
+                          <InfoIcon size={12} />
                         </button>
                       </TooltipTrigger>
                       <TooltipContent side="top" align="start" className="max-w-xs text-xs">
