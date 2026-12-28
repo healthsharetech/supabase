@@ -22,7 +22,7 @@ services:
 
   pgbouncer:
     container_name: supabase-pgbouncer
-    image: edoburu/pgbouncer:v1.26.1-p0
+    image: edoburu/pgbouncer:v1.26.2-p0
     restart: unless-stopped
     ports:
       # Not used by the HST deploy. If this override is enabled, stay on loopback.

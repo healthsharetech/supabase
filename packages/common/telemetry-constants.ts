@@ -1473,6 +1473,7 @@ export type MarkdownAffordancePageType =
   | 'pricing'
   | 'changelog'
   | 'guide'
+  | 'reference'
   | 'kb'
   | 'ask_ai_answer'
 
@@ -1518,7 +1519,7 @@ export interface AgentSetupClickedEvent {
  *
  * @group Events
  * @source docs
- * @page /docs/guides
+ * @page /docs/guides, /docs/reference-beta
  */
 export interface MarkdownUrlCopiedEvent {
   action: 'markdown_url_copied'
@@ -1539,7 +1540,7 @@ export interface MarkdownUrlCopiedEvent {
  *
  * @group Events
  * @source docs
- * @page /docs/guides
+ * @page /docs/guides, /docs/reference-beta
  */
 export interface ViewAsMarkdownClickedEvent {
   action: 'view_as_markdown_clicked'
@@ -3529,6 +3530,18 @@ export interface StorageUrlSigningKeyUpdatedEvent {
     /** What happened to the key. */
     change: 'rotated' | 'revoked' | 'moved_to_standby'
   }
+  groups: TelemetryGroups
+}
+
+/**
+ * Triggered when a revoked URL signing key is permanently deleted.
+ *
+ * @group Events
+ * @source studio
+ * @page /project/{ref}/storage/signing-keys
+ */
+export interface StorageUrlSigningKeyRemovedEvent {
+  action: 'storage_url_signing_key_removed'
   groups: TelemetryGroups
 }
 
@@ -6668,6 +6681,7 @@ export type TelemetryEvent =
   | StorageBucketVersioningEnabledEvent
   | StorageUrlSigningKeyCreatedEvent
   | StorageUrlSigningKeyUpdatedEvent
+  | StorageUrlSigningKeyRemovedEvent
   | StorageBucketLifecycleRuleCreatedEvent
   | StorageBucketLifecycleRuleUpdatedEvent
   | StorageBucketLifecycleRuleRemovedEvent

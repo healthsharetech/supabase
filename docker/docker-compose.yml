@@ -87,7 +87,7 @@ services:
   ## extra gate, so it stays off the production server.
   # studio:
   #   container_name: supabase-studio
-  #   image: supabase/studio:2026.11.30-sha-2135b29
+  #   image: supabase/studio:2026.12.21-sha-0ceff90
   #   restart: unless-stopped
   #   init: true
   #   healthcheck:
@@ -258,7 +258,7 @@ services:
 
   auth:
     container_name: supabase-auth
-    image: supabase/gotrue:v2.199.0
+    image: supabase/gotrue:v2.200.0
     restart: unless-stopped
     healthcheck:
       test:
@@ -475,7 +475,7 @@ services:
   realtime:
     # This container name looks inconsistent but is correct because realtime constructs tenant id by parsing the subdomain
     container_name: realtime-dev.supabase-realtime
-    image: supabase/realtime:v2.177.1
+    image: supabase/realtime:v2.190.20
     restart: unless-stopped
     depends_on:
       db:
@@ -548,7 +548,7 @@ services:
   # docker-compose.s3.yml MinIO override is not used.
   storage:
     container_name: supabase-storage
-    image: supabase/storage-api:v1.98.7
+    image: supabase/storage-api:v1.112.8
     restart: unless-stopped
     depends_on:
       db:
@@ -649,7 +649,7 @@ services:
 
   meta:
     container_name: supabase-meta
-    image: supabase/postgres-meta:v0.100.1
+    image: supabase/postgres-meta:v1.1.1
     restart: unless-stopped
     init: true
     # Defined here because Podman ignores the healthcheck embedded in the image.
@@ -689,7 +689,7 @@ services:
   ## if this service is uncommented.
   # functions:
   #   container_name: supabase-edge-functions
-  #   image: supabase/edge-runtime:v1.79.2
+  #   image: supabase/edge-runtime:v1.82.0
   #   mem_limit: ${FUNCTIONS_MEMORY_LIMIT:-2g}
   #   restart: unless-stopped
   #   volumes:
@@ -889,7 +889,7 @@ services:
   ## If this block is ever enabled, both ports stay on the host loopback.
   # supavisor:
   #   container_name: supabase-pooler
-  #   image: supabase/supavisor:2.10.2
+  #   image: supabase/supavisor:2.10.6
   #   restart: unless-stopped
   #   ports:
   #     - 127.0.0.1:${POSTGRES_PORT}:5432
@@ -939,7 +939,6 @@ services:
   #       "-c",
   #       "/app/bin/migrate && /app/bin/supavisor eval \"$$(cat /etc/pooler/pooler.exs)\" && /app/bin/server"
   #     ]
-
 
 volumes:
   db-config:
